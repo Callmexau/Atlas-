@@ -11,12 +11,25 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     mistral_api_key: str = ""
     xai_api_key: str = ""
+    openai_api_key: str = ""
+    anthropic_api_key: str = ""
     gemini_model: str = ""
     groq_model: str = ""
     openrouter_model: str = ""
     mistral_model: str = ""
     xai_model: str = ""
+    openai_model: str = ""
+    anthropic_model: str = ""
+    gemini_enabled: bool = True
+    groq_enabled: bool = True
+    openrouter_enabled: bool = True
+    mistral_enabled: bool = True
+    xai_enabled: bool = False
+    openai_enabled: bool = False
+    anthropic_enabled: bool = False
     atlas_default_provider: str = ""
+    atlas_provider_fallbacks: str = ""
+    atlas_model_pricing_json: str = ""
     atlas_emergency_stop: bool = False
     atlas_database_url: str = "sqlite:///./atlas.db"
     atlas_auth_password_hash: str = ""
@@ -58,6 +71,10 @@ class Settings(BaseSettings):
     knowledge_github_token: str = ""
     openalex_api_key: str = ""
     knowledge_contact_email: str = ""
+    resend_api_key: str = ""
+    resend_from_email: str = ""
+    resend_enabled: bool = False
+    resend_dedupe_window_seconds: int = Field(default=300, ge=1, le=86400)
 
 
 @lru_cache

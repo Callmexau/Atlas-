@@ -68,12 +68,12 @@ Références de vérification : [J.A.R.V.I.S.](https://en.wikipedia.org/wiki/J.A
 
 ## Fournisseurs IA
 
-Adaptateurs configurables pour Gemini, Groq, OpenRouter, Mistral AI et xAI/Grok.
+Adaptateurs pour Groq, Google Gemini, OpenRouter, Mistral, xAI, OpenAI et Anthropic Claude.
 
 1. Copier `backend/.env.example` vers `backend/.env`.
 2. Créer le hash propriétaire depuis `backend` avec `python -m app.auth` et l’ajouter comme `ATLAS_AUTH_PASSWORD_HASH`.
 3. Ajouter des clés fournisseur nouvellement créées après révocation des anciennes.
-4. Ajouter le nom exact du modèle et définir `ATLAS_DEFAULT_PROVIDER`.
+4. Ajouter le nom exact du modèle, définir `ATLAS_DEFAULT_PROVIDER` et activer le fournisseur choisi.
 
 Exemple sans secrets réels :
 
@@ -83,7 +83,13 @@ GEMINI_MODEL=
 ATLAS_DEFAULT_PROVIDER=
 ```
 
-Les clés ne sont jamais renvoyées au frontend. Sans fournisseur configuré, ATLAS retourne une erreur « Configuration requise » et n'invente aucune réponse.
+OpenAI, Anthropic et xAI restent désactivés par défaut. Les clés ne sont jamais renvoyées au frontend. Sans fournisseur configuré, ATLAS retourne une erreur « Configuration requise » et n'invente aucune réponse. `ATLAS_PROVIDER_FALLBACKS` accepte une liste ordonnée séparée par des virgules; un fournisseur suivant n'est essayé qu'après une erreur réseau, un délai dépassé, un HTTP 408/425/429 ou une erreur serveur 5xx. Aucune reprise n'est faite pour une clé rejetée, un modèle invalide ou une erreur de requête.
+
+`GET /api/providers` vérifie les fournisseurs activés et configurés et retourne les compteurs d'utilisation observés. Les compteurs de disponibilité/usage sont conservés en mémoire du processus et repartent à zéro au redémarrage. Les tokens sont rapportés uniquement lorsqu'ils sont fournis par le fournisseur. Les coûts sont calculés seulement pour des tarifs réellement vérifiés puis renseignés par modèle dans `ATLAS_MODEL_PRICING_JSON`, via les champs `input_per_million_usd` et `output_per_million_usd`; sans tarifs/usage, le coût estimé complet reste `null`. Les prix ne sont pas préremplis ni supposés.
+
+## E-mails transactionnels Resend
+
+Le module `backend/app/modules/email.py` prépare les modèles `security_alert`, `password_reset`, `important_notification`, `periodic_report` et `world_scout_alert`. Il reste inactif tant que `RESEND_ENABLED=true`, `RESEND_API_KEY` et `RESEND_FROM_EMAIL` ne sont pas configurés. Les envois utilisent des modèles HTML échappés, une clé d’idempotence Resend et une fenêtre de déduplication locale configurable par `RESEND_DEDUPE_WINDOW_SECONDS`. Un doublon récent retourne explicitement `duplicate_suppressed`; les erreurs d’envoi ne sont jamais présentées comme des succès. La déduplication locale est limitée à la durée de vie du processus; les appels utilisant une clé d’idempotence stable profitent également de la protection côté Resend. Aucun e-mail n’est envoyé automatiquement à ce stade.
 
 ## SENTINEL — socle de sécurité local
 
@@ -135,7 +141,7 @@ Conditions d'accès consultées : [Wikimedia API Etiquette](https://www.mediawik
 
 L’orchestration s’exécute uniquement côté backend. Dans l’interface ordinaire, l’utilisateur interagit avec A.T.L.A.S.; le composeur propose un mode d’analyse approfondie, sans exposer les rôles internes. Le flux SSE public ne transmet qu’une progression générique, la synthèse finale et une erreur générique : ni tâches, ni analyses, ni sélection, ni revue critique, ni métriques internes ne sont envoyées au navigateur. Les diagnostics d’exécution sont réservés au propriétaire authentifié et excluent les analyses détaillées et chaînes de pensée. `/api/council/status` et `/api/admin/council/diagnostics` sont limités à ce rôle propriétaire; le modèle actuel n’implémente pas de rôles multi-utilisateurs.
 
-Ce sont des rôles logiques, pas des agents autonomes ni des outils : lorsque ses identifiants sont valides, chaque tâche appelle le AI Router existant. Les fournisseurs et modèles peuvent être configurés par rôle; si aucun réglage dédié n’est fourni, le rôle hérite du fournisseur/modèle A.T.L.A.S. par défaut. Un seul fournisseur configuré peut donc servir plusieurs rôles, sans prétendre qu’il s’agit de modèles indépendants. Aucun basculement vers un autre fournisseur n’est fait en cas d’erreur.
+Ce sont des rôles logiques, pas des agents autonomes ni des outils : lorsque ses identifiants sont valides, chaque tâche appelle le AI Router existant. Les fournisseurs et modèles peuvent être configurés par rôle; si aucun réglage dédié n’est fourni, le rôle hérite du fournisseur/modèle A.T.L.A.S. par défaut. Un seul fournisseur configuré peut donc servir plusieurs rôles, sans prétendre qu’il s’agit de modèles indépendants. Le basculement n'a lieu que si `ATLAS_PROVIDER_FALLBACKS` le configure et seulement pour les erreurs transitoires documentées dans la section Fournisseurs IA.
 
 Les limites actuelles sont intentionnelles : le rôle Research peut exploiter les références du Knowledge Network uniquement lorsque l'utilisateur active « SOURCES ON »; aucune source n’est vérifiée indépendamment, Security reste consultatif et défensif, aucun rôle interne n’a d’outil ou de permission d’exécution, et aucune analyse n’écrit automatiquement dans G.R.I.O.T. Seuls le message utilisateur et la synthèse finale suivent le réglage de conservation de la conversation. Les journaux persistants enregistrent les états et incidents, sans y copier les analyses.
 
@@ -162,7 +168,7 @@ COUNCIL_CRITICAL_REVIEW_PROVIDER=
 COUNCIL_CRITICAL_REVIEW_MODEL=
 ```
 
-Le tableau de bord distingue configuration présente et connexion testée; l’endpoint de statut ne fait pas d’appel réseau. La requête est limitée à trois spécialistes par défaut (configurable jusqu’à cinq), à 18 000 caractères de contexte (configurable) et 1 000 tokens de sortie par spécialiste; Critical Review et CORE ont aussi des plafonds de sortie. Les délais par appel sont configurables. Les erreurs de quota/délai sont affichées et ne déclenchent pas de basculement silencieux. Les métriques mesurent durée et appels modèle; le coût reste indisponible car le routeur actuel ne remonte pas les tokens consommés ni la facturation. Une évaluation comparative de qualité/coût/latence face à un modèle unique reste à réaliser; aucune amélioration de qualité n’est présumée.
+Le tableau de bord distingue configuration présente et connexion testée; l’endpoint de statut du Conseil ne fait pas d’appel réseau. La requête est limitée à trois spécialistes par défaut (configurable jusqu’à cinq), à 18 000 caractères de contexte (configurable) et 1 000 tokens de sortie par spécialiste; Critical Review et CORE ont aussi des plafonds de sortie. Les délais par appel sont configurables. Les erreurs de quota/délai sont affichées; le routeur ne bascule que si une liste de secours a explicitement été configurée. Les métriques mesurent durée, appels et tokens lorsqu'ils sont fournis; les coûts ne sont estimés que si des tarifs valides et vérifiés sont configurés. Une évaluation comparative de qualité/coût/latence face à un modèle unique reste à réaliser; aucune amélioration de qualité n’est présumée.
 
 ## G.R.I.O.T. Memory & Evaluation — socle V1
 

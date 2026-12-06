@@ -64,7 +64,7 @@ type EvaluationRecord = {
   quality_scores: Record<string, number> | null
   created_at: string
 }
-type Provider = { provider: string; status: 'connected' | 'configuration_required' | 'error'; detail: string }
+type Provider = { provider: string; status: 'connected' | 'configuration_required' | 'disabled' | 'rate_limited' | 'error'; enabled: boolean; configured: boolean; model: string; detail: string }
 type Status = { core: string; memory: string; sentinel: string; emergency_stop: boolean; active_provider: string | null; providers: Record<string, boolean> }
 type RecoveryEvent = { id: number; level: string; category: string; description: string; created_at: string }
 type RecoveryAction = 'voice_reset' | 'interaction_reset' | 'module_restart' | 'new_conversation' | 'emergency_stop' | 'incident'
@@ -1791,9 +1791,9 @@ function App() {
             <div className="provider-grid">
               {providers.map((item) => (
                 <article key={item.provider}>
-                  <div><h2>{item.provider.toUpperCase()}</h2><span className={`provider-status ${item.status}`}>{item.status === 'connected' ? 'CONNECTÉ' : item.status === 'configuration_required' ? 'CONFIGURATION REQUISE' : 'ERREUR'}</span></div>
+                  <div><h2>{item.provider.toUpperCase()}</h2><span className={`provider-status ${item.status}`}>{item.status === 'connected' ? 'CONNECTÉ' : item.status === 'configuration_required' ? 'CONFIGURATION REQUISE' : item.status === 'disabled' ? 'DÉSACTIVÉ' : item.status === 'rate_limited' ? 'QUOTA / DÉBIT' : 'ERREUR'}</span></div>
                   <p>{item.detail}</p>
-                  {item.status !== 'connected' && <button onClick={() => setPage('Paramètres')}>CONFIGURER</button>}
+                  {item.status !== 'connected' && item.status !== 'disabled' && <button onClick={() => setPage('Paramètres')}>CONFIGURER</button>}
                 </article>
               ))}
             </div>

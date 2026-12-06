@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import re
 import time
 import uuid
@@ -411,11 +412,20 @@ def knowledge_status():
 def status():
     settings = get_settings()
     providers = {
-        "gemini": bool(settings.gemini_api_key),
-        "groq": bool(settings.groq_api_key),
-        "openrouter": bool(settings.openrouter_api_key),
-        "mistral": bool(settings.mistral_api_key),
-        "xai": bool(settings.xai_api_key),
+        name: bool(
+            getattr(settings, f"{name}_enabled")
+            and getattr(settings, f"{name}_api_key")
+            and getattr(settings, f"{name}_model")
+        )
+        for name in (
+            "groq",
+            "gemini",
+            "openrouter",
+            "mistral",
+            "xai",
+            "openai",
+            "anthropic",
+        )
     }
     active = settings.atlas_default_provider or None
     return {
@@ -442,11 +452,12 @@ async def provider_status():
         raise HTTPException(409, "La vérification fournisseur n’a pas été admise.")
     try:
         settings = get_settings()
-        names = ("gemini", "groq", "openrouter", "mistral", "xai")
+        names = ("groq", "gemini", "openrouter", "mistral", "xai", "openai", "anthropic")
         results = [await ai_router.connection_status(name) for name in names]
         return {
             "providers": results,
             "default_provider": settings.atlas_default_provider or None,
+            "usage": ai_router.usage_summary(),
         }
     finally:
         recovery_manager.unregister(operation_id, task)
@@ -1011,7 +1022,16 @@ async def analyze_image(
         raise HTTPException(409, "Analyse annulée par J.A.R.V.I.S. Recovery.") from None
     except AIProviderError as exc:
         log_event(db, "error", "perception", f"Analyse image indisponible: {exc}")
-        raise HTTPException(502, f"Échec réel de l’analyse Gemini: {exc}") from exc
+        headers = (
+            {"Retry-After": str(math.ceil(exc.retry_after))}
+            if exc.retry_after is not None
+            else None
+        )
+        raise HTTPException(
+            502,
+            f"Échec réel de l’analyse Gemini: {exc}",
+            headers=headers,
+        ) from exc
     finally:
         recovery_manager.unregister(operation_id, generation)
 
@@ -1086,7 +1106,12 @@ async def chat(
     except AIProviderError as exc:
         log_event(db, "error", "ai_router", str(exc))
         log_event(db, "error", "recovery", f"Incident IA: {exc}")
-        raise HTTPException(502, str(exc)) from exc
+        headers = (
+            {"Retry-After": str(math.ceil(exc.retry_after))}
+            if exc.retry_after is not None
+            else None
+        )
+        raise HTTPException(502, str(exc), headers=headers) from exc
     finally:
         recovery_manager.unregister(operation_id, generation)
 
