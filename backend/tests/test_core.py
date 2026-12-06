@@ -585,6 +585,85 @@ def test_chat_can_use_a_voice_transcript_without_persisting_it(monkeypatch):
         test_engine.dispose()
 
 
+def test_persistent_chat_survives_database_reopen(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+
+    import app.main as main
+    from app.database import Base, get_db
+    from app.models import Conversation, Message
+
+    database_path = tmp_path / "conversation-history.db"
+    test_engine = create_engine(
+        f"sqlite:///{database_path}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(test_engine)
+    test_sessions = sessionmaker(bind=test_engine, autoflush=False, autocommit=False)
+
+    def override_get_db():
+        db = test_sessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    async def generate(messages, provider):
+        assert messages[-1] == {"role": "user", "content": "Bonjour Atlas"}
+        return "Bonjour, comment puis-je vous aider ?", "test-provider", "live"
+
+    monkeypatch.setattr(main.ai_router, "generate", generate)
+    monkeypatch.setattr(main.sentinel, "_audit_sink", None)
+    main.app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(main.app) as client:
+            created = client.post("/api/conversations", json={})
+            assert created.status_code == 200
+            conversation_id = created.json()["id"]
+
+            response = client.post(
+                f"/api/conversations/{conversation_id}/chat",
+                json={"content": "Bonjour Atlas", "persist": True},
+            )
+            assert response.status_code == 200
+            assert response.json()["content"] == "Bonjour, comment puis-je vous aider ?"
+            messages = client.get(
+                f"/api/conversations/{conversation_id}/messages"
+            )
+            assert [message["role"] for message in messages.json()] == [
+                "user",
+                "assistant",
+            ]
+    finally:
+        main.app.dependency_overrides.pop(get_db, None)
+        test_engine.dispose()
+
+    reopened_engine = create_engine(
+        f"sqlite:///{database_path}",
+        connect_args={"check_same_thread": False},
+    )
+    ReopenedSessions = sessionmaker(
+        bind=reopened_engine,
+        autoflush=False,
+        autocommit=False,
+    )
+    with ReopenedSessions() as db:
+        conversation = db.get(Conversation, conversation_id)
+        stored_messages = db.execute(
+            select(Message)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(Message.id)
+        ).scalars().all()
+        assert conversation is not None
+        assert conversation.title == "Bonjour Atlas"
+        assert [message.content for message in stored_messages] == [
+            "Bonjour Atlas",
+            "Bonjour, comment puis-je vous aider ?",
+        ]
+    reopened_engine.dispose()
+
+
 def test_council_stream_persists_only_the_user_and_core_synthesis(monkeypatch):
     import json
 
