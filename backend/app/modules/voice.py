@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +15,7 @@ import httpx
 from ..config import Settings, get_settings
 from ..sentinel import OperationCategory, sentinel
 
-VoiceTestStatus = Literal["connected", "configuration_required", "error"]
+VoiceTestStatus = Literal["connected", "configuration_required", "disabled", "error"]
 
 
 @dataclass(frozen=True)
@@ -25,9 +28,56 @@ class VoiceProviderTest:
 class SpeechToTextProvider(Protocol):
     async def test_connection(self) -> VoiceProviderTest: ...
 
+    def recognize_stream(
+        self,
+        audio_chunks: AsyncIterator[bytes],
+        language: Literal["fr-FR", "en-GB"],
+        media_type: str = "audio/webm",
+    ) -> AsyncIterator[dict[str, str | bool]]: ...
+
 
 class TextToSpeechProvider(Protocol):
     async def test_connection(self) -> VoiceProviderTest: ...
+
+    async def open_synthesis_stream(
+        self,
+        text: str,
+        language: Literal["fr-FR", "en-GB"],
+        speed: float,
+    ) -> VoiceAudioStream | tuple[httpx.AsyncClient, httpx.Response]: ...
+
+@dataclass
+class VoiceAudioStream:
+    MAX_AUDIO_BYTES = 8 * 1024 * 1024
+
+    media_type: str
+    data: bytes | None = None
+    client: httpx.AsyncClient | None = None
+    response: httpx.Response | None = None
+
+    async def iter_bytes(self) -> AsyncIterator[bytes]:
+        total_bytes = 0
+        if self.data is not None:
+            for offset in range(0, len(self.data), 4096):
+                chunk = self.data[offset : offset + 4096]
+                total_bytes += len(chunk)
+                if total_bytes > self.MAX_AUDIO_BYTES:
+                    raise RuntimeError("La sortie audio dépasse la limite de 8 Mio.")
+                yield chunk
+        elif self.response is not None:
+            async for chunk in self.response.aiter_bytes(4096):
+                total_bytes += len(chunk)
+                if total_bytes > self.MAX_AUDIO_BYTES:
+                    raise RuntimeError("La sortie audio dépasse la limite de 8 Mio.")
+                yield chunk
+
+    async def aclose(self) -> None:
+        try:
+            if self.response is not None:
+                await self.response.aclose()
+        finally:
+            if self.client is not None:
+                await self.client.aclose()
 
 
 def _google_credentials_available(settings: Settings) -> bool:
@@ -38,7 +88,11 @@ def _google_credentials_available(settings: Settings) -> bool:
 
 class GoogleSpeechProvider:
     def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
+        self._settings = settings
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings if self._settings is not None else get_settings()
 
     async def test_connection(self) -> VoiceProviderTest:
         sentinel.authorize_or_raise(
@@ -46,6 +100,12 @@ class GoogleSpeechProvider:
             actor="core",
         )
         settings = self.settings
+        if not settings.google_stt_enabled:
+            return VoiceProviderTest(
+                "google",
+                "disabled",
+                "Google Speech-to-Text est désactivé dans la configuration.",
+            )
         if not settings.google_cloud_project:
             return VoiceProviderTest(
                 "google",
@@ -100,6 +160,7 @@ class GoogleSpeechProvider:
         self,
         audio_chunks: AsyncIterator[bytes],
         language: Literal["fr-FR", "en-GB"],
+        media_type: str = "audio/webm",
     ) -> AsyncIterator[dict[str, str | bool]]:
         sentinel.authorize_or_raise(
             OperationCategory.VOICE,
@@ -109,21 +170,24 @@ class GoogleSpeechProvider:
         from google.cloud.speech_v2.types import cloud_speech
         from google.oauth2 import service_account
 
+        settings = self.settings
+        if not settings.google_stt_enabled or not settings.google_cloud_project:
+            raise RuntimeError("Google Speech-to-Text est désactivé ou non configuré.")
         credentials = None
-        if self.settings.google_application_credentials:
+        if settings.google_application_credentials:
             credentials = service_account.Credentials.from_service_account_file(
-                self.settings.google_application_credentials,
+                settings.google_application_credentials,
                 scopes=["https://www.googleapis.com/auth/cloud-platform"],
             )
         client = SpeechAsyncClient(credentials=credentials)
         recognizer = (
-            f"projects/{self.settings.google_cloud_project}/"
-            f"locations/{self.settings.google_speech_location}/recognizers/_"
+            f"projects/{settings.google_cloud_project}/"
+            f"locations/{settings.google_speech_location}/recognizers/_"
         )
         recognition_config = cloud_speech.RecognitionConfig(
             auto_decoding_config=cloud_speech.AutoDetectDecodingConfig(),
             language_codes=[language],
-            model=self.settings.google_speech_model,
+            model=settings.google_speech_model,
         )
         streaming_config = cloud_speech.StreamingRecognitionConfig(
             config=recognition_config,
@@ -151,9 +215,116 @@ class GoogleSpeechProvider:
                 }
 
 
+class DeepgramSpeechProvider:
+    endpoint = "https://api.deepgram.com/v1/listen"
+    MAX_AUDIO_BYTES = 10 * 1024 * 1024
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._settings = settings
+        self._transport = transport
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings if self._settings is not None else get_settings()
+
+    async def test_connection(self) -> VoiceProviderTest:
+        sentinel.authorize_or_raise(OperationCategory.EXTERNAL, actor="core")
+        settings = self.settings
+        if not settings.deepgram_stt_enabled:
+            return VoiceProviderTest("deepgram", "disabled", "Deepgram est désactivé.")
+        if not settings.deepgram_api_key or not settings.deepgram_stt_model:
+            return VoiceProviderTest(
+                "deepgram",
+                "configuration_required",
+                "DEEPGRAM_API_KEY ou DEEPGRAM_STT_MODEL n’est pas configuré.",
+            )
+        try:
+            async with httpx.AsyncClient(timeout=10, transport=self._transport) as client:
+                response = await client.get(
+                    "https://api.deepgram.com/v1/projects",
+                    headers={"Authorization": f"Token {settings.deepgram_api_key}"},
+                )
+        except httpx.TimeoutException:
+            return VoiceProviderTest("deepgram", "error", "Délai dépassé lors du test Deepgram.")
+        except httpx.RequestError:
+            return VoiceProviderTest("deepgram", "error", "Impossible de joindre Deepgram.")
+        if response.status_code in {401, 403}:
+            return VoiceProviderTest(
+                "deepgram", "error", "La clé Deepgram a été rejetée."
+            )
+        if response.status_code >= 400:
+            return VoiceProviderTest(
+                "deepgram", "error", f"Le test Deepgram a échoué (HTTP {response.status_code})."
+            )
+        return VoiceProviderTest(
+            "deepgram", "connected", "Connexion Deepgram vérifiée par un appel authentifié."
+        )
+
+    async def recognize_stream(
+        self,
+        audio_chunks: AsyncIterator[bytes],
+        language: Literal["fr-FR", "en-GB"],
+        media_type: str,
+    ) -> AsyncIterator[dict[str, str | bool]]:
+        sentinel.authorize_or_raise(OperationCategory.VOICE, actor="core")
+        settings = self.settings
+        if not settings.deepgram_stt_enabled:
+            raise RuntimeError("Deepgram est désactivé.")
+        if not settings.deepgram_api_key or not settings.deepgram_stt_model:
+            raise RuntimeError("Deepgram n’est pas configuré.")
+        audio = bytearray()
+        async for chunk in audio_chunks:
+            if len(audio) + len(chunk) > self.MAX_AUDIO_BYTES:
+                raise RuntimeError("La limite audio de 10 Mio a été atteinte.")
+            audio.extend(chunk)
+        if not audio:
+            return
+        language_code = "fr" if language == "fr-FR" else "en-GB"
+        request_media_type = media_type.split(";", 1)[0].strip().lower()
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(50, connect=10), transport=self._transport
+            ) as client:
+                response = await client.post(
+                    self.endpoint,
+                    params={
+                        "model": settings.deepgram_stt_model,
+                        "language": language_code,
+                        "smart_format": "true",
+                        "punctuate": "true",
+                    },
+                    headers={
+                        "Authorization": f"Token {settings.deepgram_api_key}",
+                        "Content-Type": request_media_type,
+                    },
+                    content=bytes(audio),
+                )
+        except httpx.TimeoutException as exc:
+            raise RuntimeError("Délai dépassé pendant la reconnaissance Deepgram.") from exc
+        except httpx.RequestError as exc:
+            raise RuntimeError("Impossible de joindre Deepgram pour la reconnaissance.") from exc
+        if response.status_code >= 400:
+            raise RuntimeError(f"Deepgram a refusé la reconnaissance (HTTP {response.status_code}).")
+        try:
+            payload = response.json()
+            transcript = payload["results"]["channels"][0]["alternatives"][0]["transcript"]
+        except (json.JSONDecodeError, KeyError, TypeError, IndexError, ValueError) as exc:
+            raise RuntimeError("La réponse Deepgram ne respecte pas le format attendu.") from exc
+        if transcript:
+            yield {"transcript": str(transcript), "final": True}
+
+
 class ElevenLabsProvider:
     def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
+        self._settings = settings
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings if self._settings is not None else get_settings()
 
     async def test_connection(self) -> VoiceProviderTest:
         sentinel.authorize_or_raise(
@@ -161,6 +332,10 @@ class ElevenLabsProvider:
             actor="core",
         )
         settings = self.settings
+        if not settings.elevenlabs_enabled:
+            return VoiceProviderTest(
+                "elevenlabs", "disabled", "ElevenLabs est désactivé."
+            )
         if not settings.elevenlabs_api_key:
             return VoiceProviderTest(
                 "elevenlabs",
@@ -210,15 +385,17 @@ class ElevenLabsProvider:
             OperationCategory.VOICE,
             actor="core",
         )
+        settings = self.settings
         voice_id = (
-            self.settings.elevenlabs_voice_id_fr
+            settings.elevenlabs_voice_id_fr
             if language == "fr-FR"
-            else self.settings.elevenlabs_voice_id_en_gb
+            else settings.elevenlabs_voice_id_en_gb
         )
         if (
-            not self.settings.elevenlabs_api_key
+            not settings.elevenlabs_enabled
+            or not settings.elevenlabs_api_key
             or not voice_id
-            or not self.settings.elevenlabs_model_id
+            or not settings.elevenlabs_model_id
         ):
             raise RuntimeError(
                 "Service vocal non configuré: clé API ou profil de voix manquant."
@@ -230,10 +407,10 @@ class ElevenLabsProvider:
         )
         payload = {
             "text": text,
-            "model_id": self.settings.elevenlabs_model_id,
+            "model_id": settings.elevenlabs_model_id,
             "voice_settings": {
                 "speed": speed,
-                "stability": self.settings.elevenlabs_stability,
+                "stability": settings.elevenlabs_stability,
             },
         }
         client = httpx.AsyncClient(timeout=30)
@@ -243,7 +420,7 @@ class ElevenLabsProvider:
                 url,
                 params={"output_format": "mp3_24000_48"},
                 headers={
-                    "xi-api-key": self.settings.elevenlabs_api_key,
+                    "xi-api-key": settings.elevenlabs_api_key,
                     "Content-Type": "application/json",
                 },
                 json=payload,
@@ -269,19 +446,307 @@ class ElevenLabsProvider:
         return client, response
 
 
+class GoogleCloudTTSProvider:
+    endpoint = "https://texttospeech.googleapis.com/v1/text:synthesize"
+    MAX_AUDIO_BYTES = 8 * 1024 * 1024
+    MAX_RESPONSE_BYTES = 11 * 1024 * 1024
+    AUTH_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._settings = settings
+        self._transport = transport
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings if self._settings is not None else get_settings()
+
+    @staticmethod
+    def _access_token(settings: Settings) -> str:
+        try:
+            import google.auth
+            from google.auth.exceptions import GoogleAuthError
+            from google.auth.transport.requests import Request
+            from google.oauth2 import service_account
+        except ModuleNotFoundError as exc:
+            raise RuntimeError("La dépendance d’authentification Google est absente.") from exc
+        try:
+            if settings.google_application_credentials:
+                credentials = service_account.Credentials.from_service_account_file(
+                    settings.google_application_credentials,
+                    scopes=[GoogleCloudTTSProvider.AUTH_SCOPE],
+                )
+            else:
+                credentials, _project = google.auth.default(
+                    scopes=[GoogleCloudTTSProvider.AUTH_SCOPE]
+                )
+            credentials.refresh(Request())
+            if not credentials.token:
+                raise RuntimeError("Google Cloud n’a pas fourni de jeton d’accès.")
+            return credentials.token
+        except (GoogleAuthError, OSError, ValueError) as exc:
+            raise RuntimeError("L’authentification Google Cloud a échoué.") from exc
+
+    async def test_connection(self) -> VoiceProviderTest:
+        sentinel.authorize_or_raise(OperationCategory.EXTERNAL, actor="core")
+        settings = self.settings
+        if not settings.google_tts_enabled:
+            return VoiceProviderTest("google_tts", "disabled", "Google TTS est désactivé.")
+        if not settings.google_cloud_project:
+            return VoiceProviderTest(
+                "google_tts",
+                "configuration_required",
+                "GOOGLE_CLOUD_PROJECT n’est pas configuré.",
+            )
+        if not _google_credentials_available(settings):
+            return VoiceProviderTest(
+                "google_tts",
+                "configuration_required",
+                "Le fichier GOOGLE_APPLICATION_CREDENTIALS est introuvable.",
+            )
+        try:
+            token = await asyncio.to_thread(self._access_token, settings)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return VoiceProviderTest(
+                "google_tts", "error", f"Authentification Google impossible ({type(exc).__name__})."
+            )
+        try:
+            async with httpx.AsyncClient(timeout=10, transport=self._transport) as client:
+                response = await client.get(
+                    "https://texttospeech.googleapis.com/v1/voices",
+                    params={"languageCode": "fr-FR", "pageSize": 1},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+        except httpx.TimeoutException:
+            return VoiceProviderTest("google_tts", "error", "Délai dépassé lors du test Google TTS.")
+        except httpx.RequestError:
+            return VoiceProviderTest("google_tts", "error", "Impossible de joindre Google TTS.")
+        if response.status_code >= 400:
+            return VoiceProviderTest(
+                "google_tts", "error", f"Le test Google TTS a échoué (HTTP {response.status_code})."
+            )
+        return VoiceProviderTest(
+            "google_tts", "connected", "Connexion Google TTS vérifiée par un appel authentifié."
+        )
+
+    async def open_synthesis_stream(
+        self,
+        text: str,
+        language: Literal["fr-FR", "en-GB"],
+        speed: float,
+    ) -> VoiceAudioStream:
+        sentinel.authorize_or_raise(OperationCategory.VOICE, actor="core")
+        settings = self.settings
+        voice_name = (
+            settings.google_tts_voice_fr_fr
+            if language == "fr-FR"
+            else settings.google_tts_voice_en_gb
+        )
+        if (
+            not settings.google_tts_enabled
+            or not settings.google_cloud_project
+            or not voice_name
+            or not _google_credentials_available(settings)
+        ):
+            raise RuntimeError("Google TTS est désactivé ou incompletement configuré.")
+        try:
+            token = await asyncio.to_thread(self._access_token, settings)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise RuntimeError(
+                f"Authentification Google TTS impossible ({type(exc).__name__})."
+            ) from exc
+        body = {
+            "input": {"text": text},
+            "voice": {"languageCode": language, "name": voice_name},
+            "audioConfig": {"audioEncoding": "MP3", "speakingRate": speed},
+        }
+        try:
+            async with httpx.AsyncClient(
+                timeout=30, transport=self._transport
+            ) as client:
+                async with client.stream(
+                    "POST",
+                    self.endpoint,
+                    headers={"Authorization": f"Bearer {token}"},
+                    json=body,
+                ) as response:
+                    if response.status_code >= 400:
+                        raise RuntimeError(
+                            f"Google TTS a refusé la synthèse (HTTP {response.status_code})."
+                        )
+                    response_body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(response_body) + len(chunk) > self.MAX_RESPONSE_BYTES:
+                            raise RuntimeError(
+                                "La réponse Google TTS dépasse la limite autorisée."
+                            )
+                        response_body.extend(chunk)
+        except httpx.TimeoutException as exc:
+            raise RuntimeError("Délai dépassé pendant la synthèse Google TTS.") from exc
+        except httpx.RequestError as exc:
+            raise RuntimeError("Impossible de joindre Google TTS pour la synthèse.") from exc
+        try:
+            response_payload = json.loads(response_body)
+            encoded_audio = response_payload.get("audioContent")
+            if not isinstance(encoded_audio, str):
+                raise ValueError("audioContent absent")
+            audio = base64.b64decode(encoded_audio, validate=True)
+        except (json.JSONDecodeError, binascii.Error, ValueError) as exc:
+            raise RuntimeError("La réponse Google TTS ne contient pas d’audio valide.") from exc
+        if not audio or len(audio) > self.MAX_AUDIO_BYTES:
+            raise RuntimeError("La réponse audio Google TTS est vide ou trop volumineuse.")
+        return VoiceAudioStream(media_type="audio/mpeg", data=audio)
+
+
+class CartesiaTTSProvider:
+    endpoint = "https://api.cartesia.ai/tts/bytes"
+    version = "2026-08-14"
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._settings = settings
+        self._transport = transport
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings if self._settings is not None else get_settings()
+
+    def _headers(self, settings: Settings | None = None) -> dict[str, str]:
+        current = settings or self.settings
+        return {
+            "X-API-Key": current.cartesia_api_key,
+            "Cartesia-Version": self.version,
+            "Content-Type": "application/json",
+        }
+
+    async def test_connection(self) -> VoiceProviderTest:
+        sentinel.authorize_or_raise(OperationCategory.EXTERNAL, actor="core")
+        settings = self.settings
+        if not settings.cartesia_tts_enabled:
+            return VoiceProviderTest("cartesia", "disabled", "Cartesia est désactivé.")
+        if not settings.cartesia_api_key or not settings.cartesia_tts_model:
+            return VoiceProviderTest(
+                "cartesia",
+                "configuration_required",
+                "CARTESIA_API_KEY ou CARTESIA_TTS_MODEL n’est pas configuré.",
+            )
+        try:
+            async with httpx.AsyncClient(timeout=10, transport=self._transport) as client:
+                response = await client.get(
+                    "https://api.cartesia.ai/voices",
+                    params={"limit": 1},
+                    headers=self._headers(settings),
+                )
+        except httpx.TimeoutException:
+            return VoiceProviderTest("cartesia", "error", "Délai dépassé lors du test Cartesia.")
+        except httpx.RequestError:
+            return VoiceProviderTest("cartesia", "error", "Impossible de joindre Cartesia.")
+        if response.status_code in {401, 403}:
+            return VoiceProviderTest("cartesia", "error", "La clé Cartesia a été rejetée.")
+        if response.status_code >= 400:
+            return VoiceProviderTest(
+                "cartesia", "error", f"Le test Cartesia a échoué (HTTP {response.status_code})."
+            )
+        return VoiceProviderTest(
+            "cartesia", "connected", "Connexion Cartesia vérifiée par un appel authentifié."
+        )
+
+    async def open_synthesis_stream(
+        self,
+        text: str,
+        language: Literal["fr-FR", "en-GB"],
+        speed: float,
+    ) -> VoiceAudioStream:
+        sentinel.authorize_or_raise(OperationCategory.VOICE, actor="core")
+        settings = self.settings
+        voice_id = (
+            settings.cartesia_voice_id_fr_fr
+            if language == "fr-FR"
+            else settings.cartesia_voice_id_en_gb
+        )
+        if (
+            not settings.cartesia_tts_enabled
+            or not settings.cartesia_api_key
+            or not settings.cartesia_tts_model
+            or not voice_id
+        ):
+            raise RuntimeError("Cartesia est désactivé ou incompletement configuré.")
+        client = httpx.AsyncClient(timeout=30, transport=self._transport)
+        body = {
+            "model_id": settings.cartesia_tts_model,
+            "transcript": text,
+            "voice": voice_id,
+            "language": language,
+            "output_format": {
+                "container": "mp3",
+                "sample_rate": 24000,
+                "bit_rate": 64000,
+            },
+            "generation_config": {"speed": speed},
+        }
+        try:
+            request = client.build_request(
+                "POST", self.endpoint, headers=self._headers(settings), json=body
+            )
+            response = await client.send(request, stream=True)
+        except httpx.TimeoutException as exc:
+            await client.aclose()
+            raise RuntimeError("Délai dépassé pendant la synthèse Cartesia.") from exc
+        except httpx.RequestError as exc:
+            await client.aclose()
+            raise RuntimeError("Impossible de joindre Cartesia pour la synthèse.") from exc
+        except asyncio.CancelledError:
+            await client.aclose()
+            raise
+        if response.status_code >= 400:
+            status_code = response.status_code
+            await response.aclose()
+            await client.aclose()
+            raise RuntimeError(f"Cartesia a refusé la synthèse (HTTP {status_code}).")
+        response_media_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+        if response_media_type not in {"audio/mpeg", "audio/mp3"}:
+            await response.aclose()
+            await client.aclose()
+            raise RuntimeError("Cartesia n’a pas renvoyé un flux MP3 valide.")
+        return VoiceAudioStream(
+            media_type="audio/mpeg",
+            client=client,
+            response=response,
+        )
+
+
 class VoiceProviderRouter:
     def __init__(
         self,
         stt_providers: dict[str, SpeechToTextProvider] | None = None,
         tts_providers: dict[str, TextToSpeechProvider] | None = None,
     ) -> None:
-        self.stt_providers = stt_providers or {"google": GoogleSpeechProvider()}
-        self.tts_providers = tts_providers or {"elevenlabs": ElevenLabsProvider()}
+        self.stt_providers = stt_providers if stt_providers is not None else {
+            "google": GoogleSpeechProvider(),
+            "deepgram": DeepgramSpeechProvider(),
+        }
+        self.tts_providers = tts_providers if tts_providers is not None else {
+            "elevenlabs": ElevenLabsProvider(),
+            "google": GoogleCloudTTSProvider(),
+            "cartesia": CartesiaTTSProvider(),
+        }
 
     async def test_provider(self, provider: str) -> VoiceProviderTest:
         if provider == "google":
             engine = self.stt_providers.get(provider)
+        elif provider == "deepgram":
+            engine = self.stt_providers.get(provider)
         elif provider == "elevenlabs":
+            engine = self.tts_providers.get(provider)
+        elif provider == "google_tts":
+            engine = self.tts_providers.get("google")
+        elif provider == "cartesia":
             engine = self.tts_providers.get(provider)
         else:
             engine = None
@@ -292,6 +757,61 @@ class VoiceProviderRouter:
                 "Ce moteur vocal n’est pas implémenté ou activé.",
             )
         return await engine.test_connection()
+
+    async def open_synthesis_stream(
+        self,
+        provider: str,
+        text: str,
+        language: Literal["fr-FR", "en-GB"],
+        speed: float,
+        settings: Settings | None = None,
+    ) -> VoiceAudioStream:
+        engine = self.tts_providers.get(provider)
+        if engine is None:
+            raise RuntimeError("Fournisseur de synthèse vocale non pris en charge.")
+        if settings is not None and isinstance(engine, ElevenLabsProvider):
+            engine = ElevenLabsProvider(settings)
+        elif settings is not None and isinstance(
+            engine, (GoogleCloudTTSProvider, CartesiaTTSProvider)
+        ):
+            engine = type(engine)(
+                settings,
+                transport=getattr(engine, "_transport", None),
+            )
+        result = await engine.open_synthesis_stream(text, language, speed)
+        if isinstance(result, VoiceAudioStream):
+            if not result.media_type.startswith("audio/"):
+                await result.aclose()
+                raise RuntimeError("Le fournisseur TTS a renvoyé un type de média invalide.")
+            return result
+        if (
+            isinstance(result, tuple)
+            and len(result) == 2
+            and isinstance(result[0], httpx.AsyncClient)
+            and isinstance(result[1], httpx.Response)
+        ):
+            return VoiceAudioStream("audio/mpeg", client=result[0], response=result[1])
+        raise RuntimeError("Réponse du fournisseur de synthèse vocale invalide.")
+
+    def recognize_stream(
+        self,
+        provider: str,
+        audio_chunks: AsyncIterator[bytes],
+        language: Literal["fr-FR", "en-GB"],
+        media_type: str,
+        settings: Settings | None = None,
+    ) -> AsyncIterator[dict[str, str | bool]]:
+        engine = self.stt_providers.get(provider)
+        if engine is None:
+            raise RuntimeError("Fournisseur de reconnaissance vocale non pris en charge.")
+        if settings is not None and isinstance(engine, GoogleSpeechProvider):
+            engine = GoogleSpeechProvider(settings)
+        elif settings is not None and isinstance(engine, DeepgramSpeechProvider):
+            engine = DeepgramSpeechProvider(
+                settings,
+                transport=getattr(engine, "_transport", None),
+            )
+        return engine.recognize_stream(audio_chunks, language, media_type)
 
 
 voice_provider_router = VoiceProviderRouter()

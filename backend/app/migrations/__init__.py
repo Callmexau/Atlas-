@@ -4,11 +4,32 @@ from .versions.v0001_griot_foundation import downgrade as downgrade_griot_founda
 from .versions.v0001_griot_foundation import upgrade as upgrade_griot_foundation
 from .versions.v0002_sentinel_persistence import downgrade as downgrade_sentinel_persistence
 from .versions.v0002_sentinel_persistence import upgrade as upgrade_sentinel_persistence
+from .versions.v0003_message_model_metadata import downgrade as downgrade_message_model_metadata
+from .versions.v0003_message_model_metadata import upgrade as upgrade_message_model_metadata
+from .versions.v0004_productivity import downgrade as downgrade_productivity
+from .versions.v0004_productivity import upgrade as upgrade_productivity
+from .versions.v0005_weather_alerts import downgrade as downgrade_weather_alerts
+from .versions.v0005_weather_alerts import upgrade as upgrade_weather_alerts
+from .versions.v0006_game_progress import downgrade as downgrade_game_progress
+from .versions.v0006_game_progress import upgrade as upgrade_game_progress
+from .versions.v0007_desktop_control import downgrade as downgrade_desktop_control
+from .versions.v0007_desktop_control import upgrade as upgrade_desktop_control
+from .versions.v0008_adaptive_game_quality import downgrade as downgrade_adaptive_game_quality
+from .versions.v0008_adaptive_game_quality import upgrade as upgrade_adaptive_game_quality
+from .versions.v0009_game_finish_time import downgrade as downgrade_game_finish_time
+from .versions.v0009_game_finish_time import upgrade as upgrade_game_finish_time
 
 
 MIGRATIONS = (
     ("0001_griot_foundation", upgrade_griot_foundation, downgrade_griot_foundation),
     ("0002_sentinel_persistence", upgrade_sentinel_persistence, downgrade_sentinel_persistence),
+    ("0003_message_model_metadata", upgrade_message_model_metadata, downgrade_message_model_metadata),
+    ("0004_productivity", upgrade_productivity, downgrade_productivity),
+    ("0005_weather_alerts", upgrade_weather_alerts, downgrade_weather_alerts),
+    ("0006_game_progress", upgrade_game_progress, downgrade_game_progress),
+    ("0007_desktop_control", upgrade_desktop_control, downgrade_desktop_control),
+    ("0008_adaptive_game_quality", upgrade_adaptive_game_quality, downgrade_adaptive_game_quality),
+    ("0009_game_finish_time", upgrade_game_finish_time, downgrade_game_finish_time),
 )
 
 

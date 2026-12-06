@@ -101,17 +101,43 @@ export default function AtlasHologram({
     )
     core.add(innerDense)
 
+    const randomRange = (min: number, max: number) => min + Math.random() * (max - min)
     const ringCount = state === 'reasoning' || state === 'searching' ? 7 : 4
-    const rings: THREE.Mesh[] = []
+    const ringMotions: Array<{
+      mesh: THREE.Mesh
+      rotationSpeed: THREE.Vector3
+      driftTarget: THREE.Vector3
+      driftCurrent: THREE.Vector3
+      nextDriftAt: number
+    }> = []
     for (let i = 0; i < ringCount; i += 1) {
+      const radius = 1.08 + i * 0.17 + randomRange(-0.08, 0.08)
       const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(1.08 + i * 0.17, state === 'executing' ? 0.012 : 0.006, 6, 120),
-        new THREE.MeshBasicMaterial({ color: i % 2 ? primary : secondary, transparent: true, opacity: state === 'emergency' ? 0.72 : 0.42, blending: THREE.AdditiveBlending }),
+        new THREE.TorusGeometry(radius, randomRange(0.004, state === 'executing' ? 0.014 : 0.009), 6, Math.floor(randomRange(88, 132))),
+        new THREE.MeshBasicMaterial({
+          color: i % 2 ? primary : secondary,
+          transparent: true,
+          opacity: randomRange(state === 'emergency' ? 0.58 : 0.28, state === 'emergency' ? 0.78 : 0.52),
+          blending: THREE.AdditiveBlending,
+        }),
       )
-      ring.rotation.x = i * 0.29 - 0.7
-      ring.rotation.z = i * 0.24 - 0.42
+      ring.rotation.set(
+        randomRange(-1.1, 1.1),
+        randomRange(-0.9, 0.9),
+        randomRange(-1, 1),
+      )
       core.add(ring)
-      rings.push(ring)
+      ringMotions.push({
+        mesh: ring,
+        rotationSpeed: new THREE.Vector3(
+          randomRange(-0.09, 0.09),
+          randomRange(-0.06, 0.06),
+          randomRange(-0.1, 0.1),
+        ),
+        driftTarget: new THREE.Vector3(),
+        driftCurrent: new THREE.Vector3(),
+        nextDriftAt: randomRange(1.4, 4),
+      })
     }
 
     const count = compact ? 110 : state === 'reasoning' || state === 'searching' ? 420 : 260
@@ -137,6 +163,13 @@ export default function AtlasHologram({
     let elapsed = 0
     let lastFrame = performance.now()
     let frameId = 0
+    const baseTurnSpeed = state === 'executing' ? 0.7 : state === 'searching' ? 0.42 : 0.16
+    let turnSpeed = baseTurnSpeed
+    let turnSpeedTarget = baseTurnSpeed
+    let nextTurnChangeAt = randomRange(3, 7)
+    let pulseValue = 1
+    let pulseTarget = 1
+    let nextPulseChangeAt = randomRange(1.5, 3.5)
 
     const applyQuality = (nextQuality: GraphicsQuality) => {
       activeQuality = nextQuality
@@ -154,34 +187,53 @@ export default function AtlasHologram({
       frameId = reducedMotion ? 0 : window.requestAnimationFrame(renderFrame)
       const now = performance.now()
       const frameDuration = Math.min(now - lastFrame, 250)
-      elapsed += Math.min((now - lastFrame) / 1000, 0.05)
+      const deltaSeconds = Math.min((now - lastFrame) / 1000, 0.05)
+      elapsed += deltaSeconds
       lastFrame = now
       const nextQuality = qualityController.observe(frameDuration)
       if (nextQuality) applyQuality(nextQuality)
       const t = elapsed
       if (!reducedMotion) {
-        const speed = state === 'executing' ? 0.7 : state === 'searching' ? 0.42 : 0.16
-        core.rotation.y = t * speed
-        core.rotation.x = Math.sin(t * 0.19) * 0.18
-        core.rotation.z = Math.cos(t * 0.11) * 0.06
-        particles.rotation.y = -t * speed * 0.58
-        rings.forEach((ring, i) => {
-          ring.rotation.x += 0.0007 * (i % 2 ? -1 : 1)
-          ring.rotation.z += 0.0012 * (i % 2 ? -1 : 1)
+        if (t >= nextTurnChangeAt) {
+          turnSpeedTarget = baseTurnSpeed * randomRange(0.55, 1.45) * (Math.random() < 0.14 ? -1 : 1)
+          nextTurnChangeAt = t + randomRange(3, 8)
+        }
+        turnSpeed += (turnSpeedTarget - turnSpeed) * (1 - Math.exp(-deltaSeconds * 0.5))
+        core.rotation.y += deltaSeconds * turnSpeed
+        core.rotation.x = Math.sin(t * 0.17) * 0.16 + Math.sin(t * 0.047) * 0.035
+        core.rotation.z += deltaSeconds * Math.sin(t * 0.13) * 0.025
+        particles.rotation.y -= deltaSeconds * turnSpeed * 0.58
+        ringMotions.forEach((motion) => {
+          if (t >= motion.nextDriftAt) {
+            motion.driftTarget.set(
+              randomRange(-0.18, 0.18),
+              randomRange(-0.14, 0.14),
+              randomRange(-0.12, 0.12),
+            )
+            motion.nextDriftAt = t + randomRange(2.2, 6.4)
+          }
+          motion.driftCurrent.lerp(motion.driftTarget, 1 - Math.exp(-deltaSeconds * 0.65))
+          motion.mesh.position.copy(motion.driftCurrent)
+          motion.mesh.rotation.x += motion.rotationSpeed.x * deltaSeconds
+          motion.mesh.rotation.y += motion.rotationSpeed.y * deltaSeconds
+          motion.mesh.rotation.z += motion.rotationSpeed.z * deltaSeconds
         })
-        inner.rotation.y = -t * 0.31
-        inner.rotation.x = t * 0.21
+        inner.rotation.y += deltaSeconds * -0.31
+        inner.rotation.x += deltaSeconds * 0.21
       }
 
-      const pulse = state === 'listening'
-        ? 1 + Math.sin(t * 5.2) * 0.035
-        : state === 'speaking'
-          ? 1 + Math.sin(t * 7.1) * 0.05
-          : state === 'emergency'
-            ? 1 + Math.sin(t * 2.4) * 0.025
-            : 1 + Math.sin(t * 0.8) * 0.018
+      if (!reducedMotion && t >= nextPulseChangeAt) {
+        const pulseRange = state === 'listening' || state === 'speaking'
+          ? 0.055
+          : state === 'emergency' ? 0.04 : 0.025
+        pulseTarget = 1 + randomRange(-pulseRange, pulseRange)
+        nextPulseChangeAt = t + randomRange(1.6, 4.8)
+      }
+      if (!reducedMotion) {
+        pulseValue += (pulseTarget - pulseValue) * (1 - Math.exp(-deltaSeconds * 1.4))
+      }
       const complexity = state === 'reasoning' || state === 'searching' ? 1.08 : 1
-      core.scale.setScalar(pulse * complexity)
+      core.scale.setScalar(pulseValue * complexity)
       controls.update()
       renderer.render(scene, camera)
     }

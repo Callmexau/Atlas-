@@ -19,7 +19,7 @@ async def analyze_strategy(payload: StrategyRequest) -> str:
         actor="core",
     )
     prompt = (
-        "Tu es ATLAS Strategy. Produis une analyse structurée en distinguant explicitement "
+        "Pour cette analyse, distingue explicitement "
         "FAITS, HYPOTHÈSES, SCÉNARIOS, RISQUES, INCERTITUDES et RECOMMANDATION. "
         "Ne présente aucune projection comme certaine. Construis un arbre de décision "
         "synthétique avec au moins trois scénarios, leurs facteurs déterminants et leurs probabilités "
@@ -35,5 +35,6 @@ async def analyze_strategy(payload: StrategyRequest) -> str:
         )},
          {"role": "user", "content": prompt}],
         payload.provider,
+        task="strategy",
     )
     return answer

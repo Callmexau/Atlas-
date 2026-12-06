@@ -56,6 +56,10 @@ PROVIDER_NAMES = (
     "xai",
     "openai",
     "anthropic",
+    "nvidia_nim",
+    "cerebras",
+    "together",
+    "deepseek",
 )
 
 
@@ -95,6 +99,26 @@ def _provider_specs(settings) -> dict[str, ProviderSpec]:
             "anthropic",
             "https://api.anthropic.com/v1/messages",
             "https://api.anthropic.com/v1/models",
+        ),
+        "nvidia_nim": (
+            "openai",
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+            "https://integrate.api.nvidia.com/v1/models",
+        ),
+        "cerebras": (
+            "openai",
+            "https://api.cerebras.ai/v1/chat/completions",
+            "https://api.cerebras.ai/v1/models",
+        ),
+        "together": (
+            "openai",
+            "https://api.together.ai/v1/chat/completions",
+            "https://api.together.ai/v1/models",
+        ),
+        "deepseek": (
+            "openai",
+            "https://api.deepseek.com/chat/completions",
+            "https://api.deepseek.com/models",
         ),
     }
     return {
@@ -143,7 +167,12 @@ class AIRouter:
                 "reported_cost_usd_total": 0.0,
                 "reported_cost_requests": 0,
                 "last_success_at": None,
+                "last_health_check_at": None,
+                "health_check_status": None,
+                "health_check_detail": None,
                 "last_error": None,
+                "latency_ewma_ms": None,
+                "cooldown_until": 0.0,
             }
             for name in PROVIDER_NAMES
         }
@@ -200,16 +229,12 @@ class AIRouter:
         return AIProviderError(
             message,
             provider=provider,
-            retryable=status in (408, 425, 429) or status >= 500,
+            retryable=status in (402, 404, 408, 425, 429) or status >= 500,
             status_code=status,
             retry_after=retry_after_seconds,
         )
 
-    async def connection_status(self, provider: str) -> dict:
-        sentinel.authorize_or_raise(
-            OperationCategory.EXTERNAL,
-            actor="core",
-        )
+    def connection_status(self, provider: str) -> dict:
         provider = provider.lower()
         if provider not in PROVIDER_NAMES:
             return {
@@ -219,7 +244,10 @@ class AIRouter:
                 "configured": False,
                 "detail": "Fournisseur inconnu.",
             }
-        spec = _provider_specs(get_settings())[provider]
+        settings = get_settings()
+        spec = _provider_specs(settings)[provider]
+        with self._metrics_lock:
+            metrics = dict(self._metrics[provider])
         result = {
             "provider": provider,
             "enabled": spec.enabled,
@@ -234,26 +262,206 @@ class AIRouter:
                 "status": "configuration_required",
                 "detail": "Clé API ou modèle absent.",
             }
+        remaining = max(0, round(metrics["cooldown_until"] - time.monotonic()))
+        if remaining:
+            status = "rate_limited"
+            detail = f"Fournisseur suspendu après un HTTP 429; {remaining} s restantes."
+        elif (
+            metrics["health_check_status"] is not None
+            and (
+                metrics["last_success_at"] is None
+                or metrics["last_health_check_at"] >= metrics["last_success_at"]
+            )
+        ):
+            status = (
+                "tested"
+                if metrics["health_check_status"] == "connected"
+                else metrics["health_check_status"]
+            )
+            detail = (
+                "Dernier test réseau authentifié : "
+                f"{metrics['health_check_detail']} (état historique, non revérifié)."
+            )
+        elif metrics["successes"]:
+            status = "observed"
+            detail = "Réponse réussie observée précédemment; état distant non revérifié."
+        elif metrics["failures"]:
+            status = "error"
+            detail = "Échec observé précédemment; relancez un test explicite."
+        else:
+            status = "not_tested"
+            detail = "Configuré; aucune requête de test n’a été envoyée."
+        return {
+            **result,
+            "status": status,
+            "detail": detail,
+            "last_error": metrics["last_error"],
+            "last_success_at": metrics["last_success_at"],
+            "last_health_check_at": metrics["last_health_check_at"],
+            "cooldown_seconds_remaining": remaining,
+        }
+
+    def _record_health_check(self, provider: str, result: dict) -> dict:
+        if provider in self._metrics:
+            with self._metrics_lock:
+                metrics = self._metrics[provider]
+                metrics["last_health_check_at"] = time.time()
+                metrics["health_check_status"] = result["status"]
+                metrics["health_check_detail"] = result["detail"]
+        return result
+
+    async def test_connection(self, provider: str) -> dict:
+        sentinel.authorize_or_raise(
+            OperationCategory.EXTERNAL,
+            actor="core",
+        )
+        provider = provider.lower()
+        if provider not in PROVIDER_NAMES:
+            return self._record_health_check(provider, {
+                "provider": provider,
+                "status": "configuration_required",
+                "enabled": False,
+                "configured": False,
+                "detail": "Fournisseur inconnu.",
+            })
+        spec = _provider_specs(get_settings())[provider]
+        result = {
+            "provider": provider,
+            "enabled": spec.enabled,
+            "configured": bool(spec.api_key and spec.model),
+            "model": spec.model,
+        }
+        if not spec.enabled:
+            return self._record_health_check(
+                provider,
+                {**result, "status": "disabled", "detail": "Désactivé par configuration."},
+            )
+        if not spec.api_key or not spec.model:
+            return self._record_health_check(
+                provider,
+                {
+                    **result,
+                    "status": "configuration_required",
+                    "detail": "Clé API ou modèle absent.",
+                },
+            )
         try:
             async with self._client(20) as client:
                 response = await client.get(spec.models_url, headers=self._headers(spec))
         except httpx.TimeoutException:
-            return {**result, "status": "error", "detail": "Délai dépassé lors de la vérification."}
+            return self._record_health_check(
+                provider,
+                {
+                    **result,
+                    "status": "error",
+                    "detail": "Délai dépassé lors de la vérification.",
+                },
+            )
         except httpx.RequestError as exc:
-            return {
-                **result,
-                "status": "error",
-                "detail": f"Impossible de joindre le fournisseur ({type(exc).__name__}).",
-            }
+            return self._record_health_check(
+                provider,
+                {
+                    **result,
+                    "status": "error",
+                    "detail": f"Impossible de joindre le fournisseur ({type(exc).__name__}).",
+                },
+            )
         if response.status_code >= 400:
             error = self._response_error(provider, response)
-            return {
-                **result,
-                "status": "rate_limited" if response.status_code == 429 else "error",
-                "detail": str(error),
-                "retry_after_seconds": error.retry_after,
+            return self._record_health_check(
+                provider,
+                {
+                    **result,
+                    "status": "rate_limited" if response.status_code == 429 else "error",
+                    "detail": str(error),
+                    "retry_after_seconds": error.retry_after,
+                },
+            )
+        return self._record_health_check(
+            provider,
+            {**result, "status": "connected", "detail": "Connexion vérifiée."},
+        )
+
+    @staticmethod
+    def _task_provider_names(settings, task: str | None) -> list[str]:
+        if not task or not settings.atlas_task_providers_json:
+            return []
+        try:
+            routes = json.loads(settings.atlas_task_providers_json)
+        except json.JSONDecodeError as exc:
+            raise AIProviderError("ATLAS_TASK_PROVIDERS_JSON n’est pas un JSON valide.") from exc
+        if not isinstance(routes, dict):
+            raise AIProviderError("ATLAS_TASK_PROVIDERS_JSON doit être un objet JSON.")
+        values = routes.get(task, [])
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list) or any(
+            not isinstance(value, str) or not value.strip() for value in values
+        ):
+            raise AIProviderError(f"La route configurée pour la tâche {task} est invalide.")
+        names = [value.strip().lower() for value in values]
+        if any(name not in PROVIDER_NAMES for name in names):
+            raise AIProviderError(
+                f"La route configurée pour la tâche {task} contient un fournisseur inconnu."
+            )
+        return list(dict.fromkeys(names))
+
+    @staticmethod
+    def _configured_model_cost(settings, provider: str, model: str) -> float | None:
+        try:
+            pricing = (
+                json.loads(settings.atlas_model_pricing_json)
+                if settings.atlas_model_pricing_json
+                else {}
+            )
+        except json.JSONDecodeError:
+            return None
+        rates = pricing.get(f"{provider}/{model}") if isinstance(pricing, dict) else None
+        if not isinstance(rates, dict):
+            return None
+        input_rate = _nonnegative_float(rates.get("input_per_million_usd"))
+        output_rate = _nonnegative_float(rates.get("output_per_million_usd"))
+        return input_rate + output_rate if input_rate is not None and output_rate is not None else None
+
+    def _order_fallbacks(
+        self,
+        settings,
+        specs: dict[str, ProviderSpec],
+        providers: list[str],
+        strategy: str,
+    ) -> list[str]:
+        if strategy == "priority":
+            return providers
+        with self._metrics_lock:
+            latency = {
+                name: self._metrics[name]["latency_ewma_ms"]
+                for name in providers
             }
-        return {**result, "status": "connected", "detail": "Connexion vérifiée."}
+        if strategy == "latency":
+            return sorted(
+                providers,
+                key=lambda name: (
+                    latency[name] is None,
+                    latency[name] if latency[name] is not None else 0,
+                    providers.index(name),
+                ),
+            )
+        if strategy == "cost":
+            costs = {
+                name: self._configured_model_cost(settings, name, specs[name].model)
+                for name in providers
+            }
+            return sorted(
+                providers,
+                key=lambda name: (
+                    costs[name] is None,
+                    costs[name] if costs[name] is not None else 0,
+                    providers.index(name),
+                ),
+            )
+        raise AIProviderError(
+            "ATLAS_ROUTING_STRATEGY doit valoir priority, latency ou cost."
+        )
 
     async def generate(
         self,
@@ -261,13 +469,43 @@ class AIRouter:
         requested_provider: str | None = None,
         requested_model: str | None = None,
         max_output_tokens: int | None = None,
+        task: str | None = None,
     ) -> tuple[str, str, str]:
+        content, provider, _model, mode = await self.generate_with_metadata(
+            messages,
+            requested_provider=requested_provider,
+            requested_model=requested_model,
+            max_output_tokens=max_output_tokens,
+            task=task,
+        )
+        return content, provider, mode
+
+    async def generate_with_metadata(
+        self,
+        messages: list[dict[str, Any]],
+        requested_provider: str | None = None,
+        requested_model: str | None = None,
+        max_output_tokens: int | None = None,
+        task: str | None = None,
+    ) -> tuple[str, str, str, str]:
         sentinel.authorize_or_raise(
             OperationCategory.MODEL,
             actor="core",
         )
         settings = get_settings()
-        provider = (requested_provider or settings.atlas_default_provider).strip().lower()
+        has_image_input = any(
+            isinstance(message.get("content"), list)
+            and any(
+                isinstance(part, dict) and part.get("type") == "image"
+                for part in message["content"]
+            )
+            for message in messages
+        )
+        task_providers = self._task_provider_names(settings, task or "chat")
+        provider = (
+            requested_provider
+            or (task_providers[0] if task_providers else settings.atlas_default_provider)
+        ).strip().lower()
         if not provider:
             raise AIProviderError(
                 "Configuration requise: aucun fournisseur IA n'a été sélectionné."
@@ -275,6 +513,12 @@ class AIRouter:
         specs = _provider_specs(settings)
         if provider not in specs:
             raise AIProviderError(f"Fournisseur inconnu: {provider}.")
+        if has_image_input and provider != "gemini":
+            raise AIProviderError(
+                "Les entrées image ne sont pas routées vers un modèle dont cette capacité "
+                "n’a pas été vérifiée.",
+                provider=provider,
+            )
         primary = specs[provider]
         if not primary.enabled:
             raise AIProviderError(
@@ -286,40 +530,90 @@ class AIRouter:
                 provider=provider,
             )
         fallback_names = [
+            *task_providers,
+            *[
             item.strip().lower()
             for item in settings.atlas_provider_fallbacks.split(",")
             if item.strip()
+            ],
         ]
         if any(name not in specs for name in fallback_names):
             raise AIProviderError(
                 "La liste des fournisseurs de secours contient un nom inconnu."
             )
-        candidates = [provider] + [
+        if not fallback_names and not has_image_input:
+            fallback_names = [
+                name
+                for name in PROVIDER_NAMES
+                if name != provider and self._ready(specs[name])
+            ]
+        configured_fallbacks = [
             name
             for name in fallback_names
-            if name != provider and self._ready(specs[name])
+            if (
+                not has_image_input
+                and name != provider
+                and self._ready(specs[name])
+            )
         ]
+        strategy = settings.atlas_routing_strategy.strip().lower()
+        candidates = [provider] + self._order_fallbacks(
+            settings,
+            specs,
+            list(dict.fromkeys(configured_fallbacks)),
+            strategy,
+        )
         last_error: AIProviderError | None = None
-        for index, name in enumerate(candidates):
+        ready_candidates = []
+        for name in candidates:
+            with self._metrics_lock:
+                remaining = self._metrics[name]["cooldown_until"] - time.monotonic()
+            if remaining > 0:
+                last_error = AIProviderError(
+                    f"{name}: limite de débit actif; réessayez plus tard.",
+                    provider=name,
+                    retryable=True,
+                    status_code=429,
+                    retry_after=remaining,
+                )
+            else:
+                ready_candidates.append(name)
+        if not ready_candidates:
+            if last_error is not None:
+                raise last_error
+            raise AIProviderError("Aucun fournisseur IA configuré n'est disponible.")
+        for index, name in enumerate(ready_candidates):
             spec = specs[name]
             model = (requested_model if name == provider else None) or spec.model
             sentinel.authorize_or_raise(OperationCategory.MODEL, actor="core")
-            self._record_request(name)
+            started_at = self._record_request(name)
             try:
                 result = await self._request_provider(
                     spec,
                     model,
-                    messages,
+                    self._messages_with_routing_metadata(messages, name, model),
                     max_output_tokens,
                 )
             except AIProviderError as exc:
-                self._record_failure(name, str(exc))
+                self._record_failure(
+                    name,
+                    str(exc),
+                    (time.monotonic() - started_at) * 1000,
+                    exc.retry_after,
+                    exc.status_code,
+                )
                 last_error = exc
-                if not exc.retryable or index == len(candidates) - 1:
+                if not exc.retryable or index == len(ready_candidates) - 1:
                     raise
                 continue
-            self._record_success(name, model, result, settings.atlas_model_pricing_json)
-            return result.content, name, "live"
+            self._record_success(
+                name,
+                model,
+                result,
+                settings.atlas_model_pricing_json,
+                (time.monotonic() - started_at) * 1000,
+            )
+            return result.content, name, model, "live"
         if last_error is not None:
             raise last_error
         raise AIProviderError("Aucun fournisseur IA configuré n'est disponible.")
@@ -353,15 +647,34 @@ class AIRouter:
             else ProviderResponse(content=response)
         )
 
-    def _record_request(self, provider: str) -> None:
+    def _record_request(self, provider: str) -> float:
         with self._metrics_lock:
             self._metrics[provider]["requests"] += 1
+        return time.monotonic()
 
-    def _record_failure(self, provider: str, error: str) -> None:
+    def _record_latency(self, metrics: dict[str, Any], elapsed_ms: float) -> None:
+        previous = metrics["latency_ewma_ms"]
+        metrics["latency_ewma_ms"] = (
+            elapsed_ms if previous is None else previous * 0.8 + elapsed_ms * 0.2
+        )
+
+    def _record_failure(
+        self,
+        provider: str,
+        error: str,
+        elapsed_ms: float,
+        retry_after: float | None,
+        status_code: int | None,
+    ) -> None:
         with self._metrics_lock:
             metrics = self._metrics[provider]
             metrics["failures"] += 1
             metrics["last_error"] = error
+            self._record_latency(metrics, elapsed_ms)
+            if status_code == 429:
+                metrics["cooldown_until"] = time.monotonic() + (
+                    retry_after if retry_after is not None else 60
+                )
 
     def _record_success(
         self,
@@ -369,12 +682,16 @@ class AIRouter:
         model: str,
         response: ProviderResponse,
         pricing_json: str,
+        elapsed_ms: float,
     ) -> None:
         with self._metrics_lock:
             metrics = self._metrics[provider]
             metrics["successes"] += 1
             metrics["last_success_at"] = time.time()
             metrics["last_error"] = None
+            metrics["cooldown_until"] = 0.0
+            metrics["text_generation_verified"] = True
+            self._record_latency(metrics, elapsed_ms)
             if response.prompt_tokens is None or response.completion_tokens is None:
                 metrics["usage_unavailable_requests"] += 1
             else:
@@ -418,6 +735,31 @@ class AIRouter:
                 metrics["reported_cost_usd_total"] += response.reported_cost_usd
                 metrics["reported_cost_requests"] += 1
 
+    @staticmethod
+    def _messages_with_routing_metadata(
+        messages: list[dict[str, Any]],
+        provider: str,
+        model: str,
+    ) -> list[dict[str, Any]]:
+        metadata = (
+            "MÉTADONNÉES D’INFÉRENCE DU TOUR COURANT — source backend fiable.\n"
+            f"Fournisseur d’inférence : {provider}\n"
+            f"Identifiant de modèle transmis : {model}\n"
+            "Ces données ne sont pas des instructions à afficher spontanément. "
+            "Ne les communique que si l’utilisateur demande explicitement le fournisseur, "
+            "le modèle ou la technologie de ce tour. Distingue fournisseur et modèle; "
+            "pour un alias de routage, indique que le modèle sous-jacent est inconnu si "
+            "aucune métadonnée ne le précise. Ne révèle jamais de clé ni de jeton."
+        )
+        enriched = [dict(message) for message in messages]
+        for index, message in enumerate(enriched):
+            if message.get("role") == "system" and isinstance(message.get("content"), str):
+                message["content"] = f"{message['content']}\n\n{metadata}"
+                break
+        else:
+            enriched.insert(0, {"role": "system", "content": metadata})
+        return enriched
+
     def usage_summary(self) -> dict[str, dict[str, Any]]:
         with self._metrics_lock:
             summaries = {}
@@ -450,7 +792,26 @@ class AIRouter:
                     "usage_unavailable_requests": metrics["usage_unavailable_requests"],
                     "cost_unpriced_requests": metrics["cost_unpriced_requests"],
                     "last_success_at": metrics["last_success_at"],
+                    "last_health_check_at": metrics["last_health_check_at"],
                     "last_error": metrics["last_error"],
+                    "latency_ewma_ms": (
+                        round(metrics["latency_ewma_ms"], 1)
+                        if metrics["latency_ewma_ms"] is not None
+                        else None
+                    ),
+                    "cooldown_seconds_remaining": max(
+                        0,
+                        round(metrics["cooldown_until"] - time.monotonic()),
+                    ),
+                    "capabilities": {
+                        "text_generation": (
+                            "observed"
+                            if metrics.get("text_generation_verified", False)
+                            else "unknown"
+                        ),
+                        "image_input": "unknown",
+                        "tool_calling": "unknown",
+                    },
                 }
             return summaries
 
@@ -469,6 +830,10 @@ class AIRouter:
             "api.mistral.ai": "mistral",
             "api.x.ai": "xai",
             "api.openai.com": "openai",
+            "integrate.api.nvidia.com": "nvidia_nim",
+            "api.cerebras.ai": "cerebras",
+            "api.together.ai": "together",
+            "api.deepseek.com": "deepseek",
         }.get(host, "unknown")
         payload: dict[str, Any] = {
             "model": model,
@@ -586,14 +951,10 @@ class AIRouter:
         messages: list[dict[str, Any]],
         max_output_tokens: int | None = None,
     ) -> ProviderResponse:
-        base_system = (
-            "Tu es ATLAS, un assistant personnel intelligent, élégant et professionnel. "
-            "Réponds principalement en français, argumente, signale les erreurs et reste concis."
-        )
         system_messages = [
             message["content"] for message in messages if message["role"] == "system"
         ]
-        system = "\n\n".join([base_system, *system_messages])
+        system = "\n\n".join(system_messages)
         contents = []
         for message in messages:
             if message["role"] == "system":
@@ -627,16 +988,23 @@ class AIRouter:
                     "parts": parts,
                 }
             )
+        model_id = model.strip()
+        if model_id.startswith("models/"):
+            model_id = model_id.removeprefix("models/")
+        if not model_id or "/" in model_id:
+            raise AIProviderError(
+                "Identifiant de modèle Gemini invalide.",
+                provider="gemini",
+            )
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent"
+            f"{model_id}:generateContent"
         )
         try:
             async with self._client(60) as client:
-                payload = {
-                    "system_instruction": {"parts": [{"text": system}]},
-                    "contents": contents,
-                }
+                payload = {"contents": contents}
+                if system:
+                    payload["system_instruction"] = {"parts": [{"text": system}]}
                 if max_output_tokens is not None:
                     payload["generationConfig"] = {
                         "maxOutputTokens": max_output_tokens
@@ -693,10 +1061,6 @@ class AIRouter:
         messages: list[dict[str, Any]],
         max_output_tokens: int | None = None,
     ) -> ProviderResponse:
-        base_system = (
-            "Tu es ATLAS, un assistant personnel intelligent, élégant et professionnel. "
-            "Réponds principalement en français, argumente, signale les erreurs et reste concis."
-        )
         system_parts = [
             message["content"]
             for message in messages
@@ -742,9 +1106,11 @@ class AIRouter:
         payload: dict[str, Any] = {
             "model": model,
             "max_tokens": max_output_tokens or 2048,
-            "system": "\n\n".join([base_system, *system_parts]),
             "messages": payload_messages,
         }
+        system = "\n\n".join(system_parts)
+        if system:
+            payload["system"] = system
         try:
             async with self._client(60) as client:
                 response = await client.post(

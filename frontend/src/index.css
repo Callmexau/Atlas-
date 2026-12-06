@@ -1,13 +1,72 @@
 :root {
+  color-scheme: dark;
   font-family: Inter, "Segoe UI", Arial, sans-serif;
-  color: #e9eaec;
-  background: #090a0c;
+  --atlas-bg: #0b0e12;
+  --atlas-surface: #12171d;
+  --atlas-surface-raised: #181f26;
+  --atlas-surface-soft: #202830;
+  --atlas-text: #e8edf0;
+  --atlas-text-secondary: #a4afb7;
+  --atlas-text-muted: #788691;
+  --atlas-border: #303b44;
+  --atlas-border-strong: #45535e;
+  --atlas-accent: #438cf5;
+  --atlas-accent-hover: #5b9cff;
+  --atlas-cyan: #62c9d8;
+  --atlas-success: #398766;
+  --atlas-warning: #a87431;
+  --atlas-danger: #b85b68;
+  --atlas-focus: #3b8cba;
+  --atlas-shadow: 0 12px 32px rgb(12 22 32 / 12%);
+  --atlas-radius-sm: 6px;
+  --atlas-radius-md: 12px;
+  --atlas-radius-lg: 18px;
+  --atlas-space-1: 4px;
+  --atlas-space-2: 8px;
+  --atlas-space-3: 12px;
+  --atlas-space-4: 16px;
+  --atlas-space-6: 24px;
+  --atlas-motion-fast: 140ms;
+  --atlas-motion-standard: 200ms;
+  color: var(--atlas-text);
+  background: var(--atlas-bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
 }
 
+html[data-theme="light"] {
+  color-scheme: light;
+  --atlas-bg: #f3f5f7;
+  --atlas-surface: #ffffff;
+  --atlas-surface-raised: #f8fafb;
+  --atlas-surface-soft: #e9eef2;
+  --atlas-text: #202a32;
+  --atlas-text-secondary: #4c5a65;
+  --atlas-text-muted: #687782;
+  --atlas-border: #d7dfe5;
+  --atlas-border-strong: #b9c6cf;
+  --atlas-accent: #2469cb;
+  --atlas-accent-hover: #1858b3;
+  --atlas-cyan: #167f92;
+  --atlas-success: #23734f;
+  --atlas-warning: #895817;
+  --atlas-danger: #a13e4e;
+  --atlas-focus: #176f9d;
+  --atlas-shadow: 0 10px 28px rgb(27 43 58 / 9%);
+}
+
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; min-height: 100vh; }
+html, body, #root { height: 100%; }
+body { margin: 0; min-width: 320px; min-height: 100%; overflow: hidden; color: var(--atlas-text); background: var(--atlas-bg); }
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] { accent-color: var(--atlas-accent); }
+
+::selection { color: var(--atlas-text); background: color-mix(in srgb, var(--atlas-accent) 24%, transparent); }
+:focus-visible { outline-color: var(--atlas-focus); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

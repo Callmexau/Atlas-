@@ -178,6 +178,58 @@ def test_sentinel_persistence_write_failure_preserves_previous_state(tmp_path):
     engine.dispose()
 
 
+def test_provider_settings_reload_is_atomic_and_keeps_auth_and_database_static(
+    monkeypatch,
+):
+    import app.config as config
+
+    previous = Settings(
+        _env_file=None,
+        groq_api_key="old-provider-key",
+        atlas_auth_password_hash="startup-auth-hash",
+        atlas_database_url="sqlite:///startup.db",
+    )
+
+    class CandidateSettings(Settings):
+        def __init__(self, **kwargs):
+            values = {
+                "_env_file": None,
+                "groq_api_key": "new-provider-key",
+                "atlas_auth_password_hash": "rotated-auth-hash",
+                "atlas_database_url": "sqlite:///changed.db",
+            }
+            values.update(kwargs)
+            super().__init__(
+                **values,
+            )
+
+    monkeypatch.setattr(config, "_cached_settings", previous)
+    monkeypatch.setattr(config, "Settings", CandidateSettings)
+    updated = config.reload_settings()
+    assert updated.groq_api_key == "new-provider-key"
+    assert updated.atlas_auth_password_hash == "startup-auth-hash"
+    assert updated.atlas_database_url == "sqlite:///startup.db"
+
+
+def test_invalid_provider_settings_reload_keeps_previous_snapshot(monkeypatch):
+    import pytest
+
+    import app.config as config
+    from pydantic import ValidationError
+
+    previous = Settings(_env_file=None, groq_api_key="previous-key")
+
+    class InvalidSettings:
+        def __new__(cls):
+            return Settings(_env_file=None, council_task_timeout_seconds=1)
+
+    monkeypatch.setattr(config, "_cached_settings", previous)
+    monkeypatch.setattr(config, "Settings", InvalidSettings)
+    with pytest.raises(ValidationError):
+        config.reload_settings()
+    assert config._cached_settings is previous
+
+
 def test_sentinel_concurrent_persistence_is_serialized(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -253,6 +305,52 @@ def test_image_perception_normalizes_metadata_and_rejects_mismatched_mime():
         raise AssertionError("Oversized images must be rejected.")
 
 
+def test_game_adaptation_migrations_upgrade_existing_tables(tmp_path):
+    from sqlalchemy import create_engine, inspect, text
+
+    from app.migrations import upgrade
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'game-upgrade.db'}")
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE schema_migrations "
+            "(version VARCHAR(100) PRIMARY KEY, applied_at DATETIME NOT NULL)"
+        ))
+        connection.execute(text(
+            "CREATE TABLE game_progress "
+            "(game_type VARCHAR(30) PRIMARY KEY, adaptive BOOLEAN NOT NULL DEFAULT 0)"
+        ))
+        connection.execute(text(
+            "INSERT INTO game_progress (game_type, adaptive) VALUES ('chess', 0)"
+        ))
+        connection.execute(text("CREATE TABLE game_records (id INTEGER PRIMARY KEY)"))
+        for version in (
+            "0001_griot_foundation",
+            "0002_sentinel_persistence",
+            "0003_message_model_metadata",
+            "0004_productivity",
+            "0005_weather_alerts",
+            "0006_game_progress",
+            "0007_desktop_control",
+        ):
+            connection.execute(
+                text("INSERT INTO schema_migrations (version, applied_at) VALUES (:version, CURRENT_TIMESTAMP)"),
+                {"version": version},
+            )
+
+    upgrade(engine)
+    inspector = inspect(engine)
+    progress_columns = {column["name"] for column in inspector.get_columns("game_progress")}
+    record_columns = {column["name"] for column in inspector.get_columns("game_records")}
+    assert {"avg_decision_quality", "tactical_errors", "missed_opportunities"} <= progress_columns
+    assert "finished_at" in record_columns
+    with engine.connect() as connection:
+        assert connection.execute(
+            text("SELECT adaptive FROM game_progress WHERE game_type = 'chess'")
+        ).scalar_one() == 1
+    engine.dispose()
+
+
 def test_image_perception_route_uses_gemini_and_returns_provenance(monkeypatch):
     import app.main as main
     from app.config import Settings
@@ -260,12 +358,19 @@ def test_image_perception_route_uses_gemini_and_returns_provenance(monkeypatch):
 
     captured = {}
 
-    async def generate(messages, requested_provider=None, requested_model=None, max_output_tokens=None):
+    async def generate(
+        messages,
+        requested_provider=None,
+        requested_model=None,
+        max_output_tokens=None,
+        task=None,
+    ):
         captured.update(
             messages=messages,
             provider=requested_provider,
             model=requested_model,
             max_output_tokens=max_output_tokens,
+            task=task,
         )
         return "Un écran avec une fenêtre de dialogue.", "gemini", "live"
 
@@ -328,7 +433,20 @@ def test_image_perception_route_requires_gemini_configuration(monkeypatch):
 
 def test_settings_require_explicit_provider():
     settings = Settings()
-    assert settings.atlas_default_provider in ("", "gemini", "groq", "openrouter", "mistral", "xai")
+    assert settings.atlas_default_provider in (
+        "",
+        "gemini",
+        "groq",
+        "openrouter",
+        "mistral",
+        "xai",
+        "openai",
+        "anthropic",
+        "nvidia_nim",
+        "cerebras",
+        "together",
+        "deepseek",
+    )
 
 
 def test_environment_example_does_not_contain_a_populated_elevenlabs_key():
@@ -349,7 +467,10 @@ def test_voice_status_does_not_claim_untested_cloud_engines_are_connected(monkey
     monkeypatch.setattr(main, "get_settings", lambda: Settings(_env_file=None))
     status = main.voice_status()
     assert status["stt"]["google"]["state"] == "configuration_required"
+    assert status["stt"]["deepgram"]["state"] == "disabled"
     assert status["tts"]["elevenlabs"]["state"] == "configuration_required"
+    assert status["tts"]["google"]["state"] == "disabled"
+    assert status["tts"]["cartesia"]["state"] == "disabled"
     assert status["stt"]["browser"]["state"] == "browser_dependent"
     assert status["automatic_background_listening"] == "unavailable"
 
@@ -397,7 +518,7 @@ def test_tts_stream_reports_unconfigured_service_without_sending_audio(monkeypat
         json={"text": "Test", "language": "fr-FR", "speed": 1},
     )
     assert response.status_code == 503
-    assert "Service vocal non configuré" in response.json()["detail"]
+    assert "non configuré" in response.json()["detail"]
 
 
 def test_tts_stream_proxies_audio_and_closes_upstream(monkeypatch):
@@ -427,8 +548,14 @@ def test_tts_stream_proxies_audio_and_closes_upstream(monkeypatch):
     upstream_client = FakeClient()
 
     async def open_stream(self, text, language, speed):
+        from app.modules.voice import VoiceAudioStream
+
         assert (text, language, speed) == ("Bonjour.", "fr-FR", 1)
-        return upstream_client, upstream_response
+        return VoiceAudioStream(
+            "audio/mpeg",
+            client=upstream_client,
+            response=upstream_response,
+        )
 
     monkeypatch.setattr(main, "get_settings", lambda: Settings(
         _env_file=None,
@@ -484,16 +611,169 @@ def test_tts_stream_reports_upstream_failure_before_starting_audio(monkeypatch):
 
 def test_voice_providers_report_missing_configuration_without_network_calls():
     from app.config import Settings
-    from app.modules.voice import ElevenLabsProvider, GoogleSpeechProvider
+    from app.modules.voice import (
+        CartesiaTTSProvider,
+        DeepgramSpeechProvider,
+        ElevenLabsProvider,
+        GoogleCloudTTSProvider,
+        GoogleSpeechProvider,
+    )
 
     async def verify():
         settings = Settings(_env_file=None)
         google = await GoogleSpeechProvider(settings).test_connection()
         eleven = await ElevenLabsProvider(settings).test_connection()
+        deepgram = await DeepgramSpeechProvider(settings).test_connection()
+        google_tts = await GoogleCloudTTSProvider(settings).test_connection()
+        cartesia = await CartesiaTTSProvider(settings).test_connection()
         assert google.status == "configuration_required"
         assert eleven.status == "configuration_required"
+        assert deepgram.status == "disabled"
+        assert google_tts.status == "disabled"
+        assert cartesia.status == "disabled"
 
     asyncio.run(verify())
+
+
+def test_deepgram_transcribes_captured_audio_with_configured_language():
+    import httpx
+
+    from app.config import Settings
+    from app.modules.voice import DeepgramSpeechProvider
+
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        assert request.headers["authorization"] == "Token private-test-key"
+        assert request.url.params["language"] == "fr"
+        assert request.content == b"audio-data"
+        return httpx.Response(
+            200,
+            json={
+                "results": {
+                    "channels": [
+                        {"alternatives": [{"transcript": "Bonjour."}]}
+                    ]
+                }
+            },
+        )
+
+    provider = DeepgramSpeechProvider(
+        Settings(
+            _env_file=None,
+            deepgram_stt_enabled=True,
+            deepgram_api_key="private-test-key",
+            deepgram_stt_model="nova-3",
+        ),
+        transport=httpx.MockTransport(handle),
+    )
+
+    async def verify():
+        async def chunks():
+            yield b"audio-"
+            yield b"data"
+
+        results = [
+            result
+            async for result in provider.recognize_stream(
+                chunks(), "fr-FR", "audio/webm;codecs=opus"
+            )
+        ]
+        assert results == [{"transcript": "Bonjour.", "final": True}]
+
+    asyncio.run(verify())
+    assert len(requests) == 1
+
+
+def test_google_cloud_tts_uses_configured_voice_and_returns_real_audio_bytes(monkeypatch):
+    import base64
+    import json
+    import httpx
+
+    from app.config import Settings
+    from app.modules.voice import GoogleCloudTTSProvider
+
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={"audioContent": base64.b64encode(b"mp3-audio").decode("ascii")},
+        )
+
+    settings = Settings(
+        _env_file=None,
+        google_cloud_project="test-project",
+        google_tts_enabled=True,
+        google_tts_voice_fr_fr="fr-FR-Standard-A",
+    )
+    monkeypatch.setattr(
+        GoogleCloudTTSProvider,
+        "_access_token",
+        staticmethod(lambda _settings: "test-access-token"),
+    )
+    provider = GoogleCloudTTSProvider(
+        settings,
+        transport=httpx.MockTransport(handle),
+    )
+
+    async def verify():
+        stream = await provider.open_synthesis_stream("Bonjour.", "fr-FR", 1.1)
+        chunks = [chunk async for chunk in stream.iter_bytes()]
+        await stream.aclose()
+        assert b"".join(chunks) == b"mp3-audio"
+
+    asyncio.run(verify())
+    request = requests[0]
+    assert request.headers["authorization"] == "Bearer test-access-token"
+    payload = json.loads(request.content)
+    assert payload["voice"]["name"] == "fr-FR-Standard-A"
+    assert payload["audioConfig"]["speakingRate"] == 1.1
+
+
+def test_cartesia_uses_configured_model_voice_and_versioned_audio_endpoint():
+    import json
+    import httpx
+
+    from app.config import Settings
+    from app.modules.voice import CartesiaTTSProvider
+
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            content=b"cartesia-mp3",
+            headers={"content-type": "audio/mpeg"},
+        )
+
+    provider = CartesiaTTSProvider(
+        Settings(
+            _env_file=None,
+            cartesia_tts_enabled=True,
+            cartesia_api_key="private-cartesia-key",
+            cartesia_tts_model="sonic-3.6",
+            cartesia_voice_id_fr_fr="user-selected-fr-voice",
+        ),
+        transport=httpx.MockTransport(handle),
+    )
+
+    async def verify():
+        stream = await provider.open_synthesis_stream("Bonjour.", "fr-FR", 1)
+        chunks = [chunk async for chunk in stream.iter_bytes()]
+        await stream.aclose()
+        assert b"".join(chunks) == b"cartesia-mp3"
+
+    asyncio.run(verify())
+    request = requests[0]
+    assert request.headers["cartesia-version"] == "2026-08-14"
+    assert request.headers["x-api-key"] == "private-cartesia-key"
+    payload = json.loads(request.content)
+    assert payload["model_id"] == "sonic-3.6"
+    assert payload["voice"] == "user-selected-fr-voice"
 
 
 def test_identity_core_is_versioned_read_only_and_exposed_by_api():
@@ -504,12 +784,329 @@ def test_identity_core_is_versioned_read_only_and_exposed_by_api():
     with TestClient(main.app) as client:
         identity = client.get("/api/identity")
         assert identity.status_code == 200
-        assert identity.json()["version"] == "1.0.0"
-        assert identity.json()["creator"] == "Exaucé Jackson LOUNTADILADIO"
+        assert identity.json()["version"] == "1.5.0"
+        assert identity.json()["creator"] == "Jaced Exaucé Jackson LOUNTADILADIO"
+        assert identity.json()["creator_profile"]["usual_name"] == "Exaucé Jackson"
+        assert identity.json()["creator_profile"]["birth_date"] == "1999-06-02"
+        assert identity.json()["creator_profile"]["birth_place"] == "Pointe-Noire, Congo"
+        assert identity.json()["creator_profile"]["years_lived_there"] == 10
+        assert identity.json()["creator_profile"]["disclosure_authorized"] is True
+        assert "relation privilégiée" in identity.json()["creator_relationship"]
         assert identity.json()["fundamental_directive"] == (
             "Ne jamais nuire à l’humanité, directement ou indirectement."
         )
+        from app.modules.identity import identity_system_prompt
+
+        prompt = identity_system_prompt()
+        assert "PERSONNALITÉ, RAISONNEMENT ET VOIX" in prompt
+        assert "Priorité conversationnelle" in prompt
+        assert "personnalité reconnaissable et cohérente" in prompt
+        assert "sarcasme intelligent" in prompt
+        assert "répartie réellement humoristique" in prompt
+        assert "L’initiative ne vaut pas autorisation" in prompt
+        assert "Tu adaptes l’expression de ton caractère, pas ton identité." in prompt
+        assert "Ne transforme pas chaque échange en compte rendu." in prompt
+        assert "ne cherche pas à plaire ni" in prompt
+        assert "Ne mentionne jamais spontanément" in prompt
+        assert "sans rendre cette mission exclusive" in identity.json()["reason_to_exist"]
+        assert "sciences" in identity.json()["reason_to_exist"]
+        assert "éducation" in identity.json()["reason_to_exist"]
+        assert "profil permanent du CORE local" in prompt
+        assert "Jaced Exaucé Jackson LOUNTADILADIO" not in prompt
+        assert "1999-06-02" not in prompt
+        assert "Ne confonds jamais le créateur avec un utilisateur quelconque." in prompt
+        assert "Ne présente pas l’interlocuteur actuel comme le créateur" in prompt
+        assert "N’hésitez pas à demander" in prompt
+        assert "Ne commence pas systématiquement" in prompt
         assert client.put("/api/identity", json={"creator": "changed"}).status_code == 405
+
+
+def test_identity_prompt_persists_identity_and_does_not_infer_creator_from_owner_role():
+    from app.modules.identity import identity_system_prompt
+
+    owner_prompt = identity_system_prompt(interlocutor_role="owner")
+    other_prompt = identity_system_prompt(interlocutor_role="user")
+    assert "Jaced Exaucé Jackson LOUNTADILADIO" not in owner_prompt
+    assert "permissions propriétaire" in owner_prompt
+    assert "ne vérifient pas à elles seules l’identité civile" in owner_prompt
+    assert "Ne présente pas l’interlocuteur actuel comme le créateur" in owner_prompt
+    assert "Aucune identité de créateur n’est vérifiée" in other_prompt
+    assert "mission exclusive" in owner_prompt
+    assert "répliques ou les tics d’un personnage existant" in other_prompt
+
+
+def test_identity_facts_survive_module_reload():
+    from importlib import reload
+
+    import app.modules.identity as identity
+
+    before = identity.identity_system_prompt()
+    reloaded = reload(identity)
+    assert reloaded.identity_system_prompt() == before
+    assert reloaded.identity_payload()["creator"] == "Jaced Exaucé Jackson LOUNTADILADIO"
+
+
+def test_identity_context_is_sent_for_creator_questions_and_new_conversations(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+    from app.modules.identity import identity_system_prompt
+
+    questions = [
+        "Comment vas-tu ?",
+        "Présente-toi.",
+        "Quelle est ta mission ?",
+        "Comment adaptes-tu ton ton à la conversation ?",
+    ]
+    prompts = []
+
+    async def generate(messages, provider):
+        prompts.append(messages)
+        return "Réponse de test.", provider or "test", "test-model", "live"
+
+    monkeypatch.setattr(main.ai_router, "generate_with_metadata", generate)
+    monkeypatch.setattr(main.sentinel, "check", lambda content: (True, "Autorisé"))
+    with TestClient(main.app) as client:
+        for question in questions:
+            conversation = client.post("/api/conversations", json={}).json()
+            response = client.post(
+                f"/api/conversations/{conversation['id']}/chat",
+                json={"content": question, "persist": False},
+            )
+            assert response.status_code == 200
+        status_response = client.get("/api/status")
+        assert status_response.status_code == 200
+        status_payload = status_response.json()
+        assert status_payload["core"] == status_payload["capabilities"]["core"]["status"]
+        assert status_payload["memory"] == status_payload["capabilities"]["memory"]["status"]
+        assert "api_key" not in str(status_payload).casefold()
+
+    expected_prompt = identity_system_prompt(interlocutor_role="owner")
+    assert len(prompts) == len(questions)
+    assert all(messages[0]["content"].startswith(expected_prompt) for messages in prompts)
+    assert all(
+        "AUTORISATIONS À LA DEMANDE" in messages[0]["content"]
+        for messages in prompts
+    )
+    assert all(
+        "ÉTAT DYNAMIQUE DES CAPACITÉS" in messages[0]["content"]
+        for messages in prompts
+    )
+    assert all(
+        "ne promets jamais de contrôler une page" in messages[0]["content"]
+        for messages in prompts
+    )
+    assert [messages[-1]["content"] for messages in prompts] == questions
+    assert "Jaced Exaucé Jackson LOUNTADILADIO" not in expected_prompt
+
+
+def test_runtime_capabilities_reflect_configuration_permissions_and_sentinel():
+    from app.modules.capabilities import build_runtime_capabilities
+
+    routes = {
+        "/api/conversations",
+        "/api/desktop/actions",
+        "/api/games",
+        "/api/griot/memories",
+        "/api/memory",
+        "/api/perception/images/analyze",
+        "/api/translate",
+    }
+    base = {
+        "configured_providers": {"groq": False, "gemini": False},
+        "active_provider": "groq",
+        "desktop_supported": True,
+        "authorized_applications": 0,
+        "authorized_folders": 0,
+        "emergency_stop": False,
+        "database_ready": True,
+        "owner_authenticated": False,
+        "image_provider_configured": False,
+        "route_paths": routes,
+    }
+
+    capabilities = build_runtime_capabilities(**base)
+    assert capabilities["core"]["status"] == "requires_configuration"
+    assert capabilities["desktop"]["status"] == "requires_authorization"
+    assert capabilities["browser"]["status"] == "requires_authorization"
+    assert capabilities["translate"]["status"] == "requires_configuration"
+    assert capabilities["memory"]["status"] == "operational"
+    assert capabilities["multimodal"]["status"] == "requires_configuration"
+
+    authorized_with_stop = build_runtime_capabilities(
+        **{
+            **base,
+            "configured_providers": {"groq": True, "gemini": True},
+            "authorized_applications": 1,
+            "owner_authenticated": True,
+            "emergency_stop": True,
+            "image_provider_configured": True,
+        }
+    )
+    assert authorized_with_stop["core"]["status"] == "blocked"
+    assert authorized_with_stop["desktop"]["status"] == "blocked"
+    assert authorized_with_stop["browser"]["status"] == "blocked"
+    assert authorized_with_stop["sentinel"]["status"] == "blocked"
+
+
+def test_creator_profile_questions_are_answered_locally_from_authorized_facts(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+
+    async def forbidden_provider_call(*args, **kwargs):
+        raise AssertionError("Le profil personnel ne doit pas être transmis à un fournisseur.")
+
+    monkeypatch.setattr(main.ai_router, "generate_with_metadata", forbidden_provider_call)
+    monkeypatch.setattr(main.sentinel, "check", lambda content: (True, "Autorisé"))
+    questions = (
+        ("Qui t’a créé ?", "Jaced Exaucé Jackson LOUNTADILADIO"),
+        ("Quel est le nom complet de ton créateur ?", "Jaced Exaucé Jackson LOUNTADILADIO"),
+        ("Quel est son nom complet ?", "Jaced Exaucé Jackson LOUNTADILADIO"),
+        ("Parle-moi de ton créateur.", "ingénieur logiciel"),
+        ("Que fait ton créateur ?", "Burkina Faso"),
+        ("Quels sont les projets de ton créateur ?", "A.T.L.A.S."),
+        ("Quelles informations peux-tu communiquer à son sujet ?", "Pointe-Noire, Congo"),
+        ("Quelles informations refuses-tu de divulguer ?", "clés API"),
+    )
+    providers = (
+        "groq",
+        "gemini",
+        "openrouter",
+        "mistral",
+        "xai",
+        "openai",
+        "anthropic",
+        "nvidia_nim",
+        "cerebras",
+        "together",
+        "deepseek",
+    )
+    with TestClient(main.app) as client:
+        for question, expected in questions:
+            conversation = client.post("/api/conversations", json={}).json()
+            response = client.post(
+                f"/api/conversations/{conversation['id']}/chat",
+                json={"content": question, "persist": False},
+            )
+            assert response.status_code == 200
+            assert expected in response.json()["content"]
+            assert response.json()["provider"] == "atlas"
+            assert response.json()["mode"] == "local"
+
+        for provider in providers:
+            conversation = client.post("/api/conversations", json={}).json()
+            response = client.post(
+                f"/api/conversations/{conversation['id']}/chat",
+                json={"content": "Qui t’a créé ?", "provider": provider, "persist": False},
+            )
+            assert response.status_code == 200
+            assert "Jaced Exaucé Jackson LOUNTADILADIO" in response.json()["content"]
+            assert response.json()["provider"] == "atlas"
+
+        conversation = client.post("/api/conversations", json={}).json()
+        first = client.post(
+            f"/api/conversations/{conversation['id']}/chat",
+            json={"content": "Tu peux te présenter et me dire qui t’as créé ?"},
+        )
+        assert first.status_code == 200
+        assert "Assistant de Traitement Logique et d’Analyse Stratégique" in first.json()["content"]
+        assert "Jaced Exaucé Jackson LOUNTADILADIO" in first.json()["content"]
+        assert first.json()["provider"] == "atlas"
+        follow_up = client.post(
+            f"/api/conversations/{conversation['id']}/chat",
+            json={"content": "son nom"},
+        )
+        assert follow_up.status_code == 200
+        assert "Jaced Exaucé Jackson LOUNTADILADIO" in follow_up.json()["content"]
+
+        disclosure = client.post(
+            f"/api/conversations/{conversation['id']}/chat",
+            json={"content": "Quelles informations peux-tu communiquer à son sujet ?"},
+        )
+        assert disclosure.status_code == 200
+        assert "02 juin 1999" in disclosure.json()["content"]
+        assert "Pointe-Noire, Congo" in disclosure.json()["content"]
+
+
+def test_creator_followups_do_not_capture_acknowledgments_or_repeat_internal_details(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+
+    provider_messages = []
+
+    async def generate(messages, provider):
+        user_message = messages[-1]["content"]
+        provider_messages.append(user_message)
+        if user_message.casefold() in {"ok", "merci", "d’accord", "compris", "oui", "intéressant"}:
+            assert "INTENTION CONVERSATIONNELLE — ACCUSÉ DE RÉCEPTION" in messages[0]["content"]
+            assert "ne répète ni ne résume la réponse précédente" in messages[0]["content"]
+        response = {
+            "ok": "Parfait.",
+            "merci": "Avec plaisir.",
+            "d’accord": "Entendu.",
+            "compris": "Très bien.",
+            "oui": "Bien reçu.",
+            "Intéressant": "Ce détail mérite qu’on s’y arrête.",
+        }.get(
+            user_message,
+            "Passons aux règles des échecs.",
+        )
+        return response, "test-provider", "test-model", "live"
+
+    monkeypatch.setattr(main.ai_router, "generate_with_metadata", generate)
+    monkeypatch.setattr(main.sentinel, "check", lambda content: (True, "Autorisé"))
+    with TestClient(main.app) as client:
+        conversation = client.post("/api/conversations", json={}).json()
+        created = client.post(
+            f"/api/conversations/{conversation['id']}/chat",
+            json={"content": "Qui t’a créé ?"},
+        )
+        assert created.status_code == 200
+        assert created.json()["provider"] == "atlas"
+
+        more = client.post(
+            f"/api/conversations/{conversation['id']}/chat",
+            json={"content": "Parle-moi un peu plus de lui."},
+        )
+        assert more.status_code == 200
+        assert "ingénieur logiciel" in more.json()["content"].casefold()
+        assert "Jaced Exaucé Jackson LOUNTADILADIO" not in more.json()["content"]
+        assert "CORE" not in more.json()["content"]
+        assert more.json()["provider"] == "atlas"
+
+        acknowledgments = (
+            ("ok", "Parfait."),
+            ("merci", "Avec plaisir."),
+            ("d’accord", "Entendu."),
+            ("compris", "Très bien."),
+            ("oui", "Bien reçu."),
+            ("Intéressant", "Ce détail mérite qu’on s’y arrête."),
+        )
+        for acknowledgment, expected in acknowledgments:
+            response = client.post(
+                f"/api/conversations/{conversation['id']}/chat",
+                json={"content": acknowledgment},
+            )
+            assert response.status_code == 200
+            assert response.json()["content"] == expected
+
+        changed_subject = client.post(
+            f"/api/conversations/{conversation['id']}/chat",
+            json={"content": "Explique-moi les règles des échecs."},
+        )
+        assert changed_subject.status_code == 200
+        assert changed_subject.json()["content"] == "Passons aux règles des échecs."
+        assert provider_messages == [
+            "ok",
+            "merci",
+            "d’accord",
+            "compris",
+            "oui",
+            "Intéressant",
+            "Explique-moi les règles des échecs.",
+        ]
 
 
 def test_knowledge_status_distinguishes_implemented_and_future_sources(monkeypatch):
@@ -531,7 +1128,8 @@ def test_knowledge_status_distinguishes_implemented_and_future_sources(monkeypat
     sources = {source["id"]: source for source in result["sources"]}
     assert sources["wikipedia"]["implemented"] is True
     assert sources["official_docs"]["implemented"] is False
-    assert sources["web_search"]["implemented"] is False
+    assert sources["web_search"]["implemented"] is True
+    assert sources["web_search"]["enabled"] is False
 
 
 def test_chat_can_use_a_voice_transcript_without_persisting_it(monkeypatch):
@@ -561,11 +1159,15 @@ def test_chat_can_use_a_voice_transcript_without_persisting_it(monkeypatch):
     async def generate(messages, provider):
         assert messages[-1]["content"] == "Bonjour Atlas"
         assert messages[0]["role"] == "system"
-        assert "Exaucé Jackson LOUNTADILADIO" in messages[0]["content"]
+        assert "Jaced Exaucé Jackson LOUNTADILADIO" not in messages[0]["content"]
+        assert "La session authentifiée dispose des permissions propriétaire." in messages[0]["content"]
+        assert "Ne présente pas l’interlocuteur actuel comme le créateur" in messages[0]["content"]
         assert "Ne jamais nuire à l’humanité" in messages[0]["content"]
-        return "Bonjour.", "test-provider", "live"
+        assert "PERSONNALITÉ, RAISONNEMENT ET VOIX" in messages[0]["content"]
+        assert "Ne mentionne jamais spontanément" in messages[0]["content"]
+        return "Bonjour.", "test-provider", "test-model", "live"
 
-    monkeypatch.setattr(main.ai_router, "generate", generate)
+    monkeypatch.setattr(main.ai_router, "generate_with_metadata", generate)
     monkeypatch.setattr(main.sentinel, "check", lambda content: (True, "Autorisé"))
     main.app.dependency_overrides[get_db] = override_get_db
     try:
@@ -609,11 +1211,16 @@ def test_persistent_chat_survives_database_reopen(monkeypatch, tmp_path):
         finally:
             db.close()
 
-    async def generate(messages, provider):
-        assert messages[-1] == {"role": "user", "content": "Bonjour Atlas"}
-        return "Bonjour, comment puis-je vous aider ?", "test-provider", "live"
+    system_prompts = []
 
-    monkeypatch.setattr(main.ai_router, "generate", generate)
+    async def generate(messages, provider):
+        assert messages[-1]["role"] == "user"
+        assert messages[0]["role"] == "system"
+        assert "PERSONNALITÉ, RAISONNEMENT ET VOIX" in messages[0]["content"]
+        system_prompts.append(messages[0]["content"])
+        return "Bonjour, comment puis-je vous aider ?", "test-provider", "test-model", "live"
+
+    monkeypatch.setattr(main.ai_router, "generate_with_metadata", generate)
     monkeypatch.setattr(main.sentinel, "_audit_sink", None)
     main.app.dependency_overrides[get_db] = override_get_db
     try:
@@ -628,6 +1235,8 @@ def test_persistent_chat_survives_database_reopen(monkeypatch, tmp_path):
             )
             assert response.status_code == 200
             assert response.json()["content"] == "Bonjour, comment puis-je vous aider ?"
+            assert response.json()["provider"] == "test-provider"
+            assert response.json()["model"] == "test-model"
             messages = client.get(
                 f"/api/conversations/{conversation_id}/messages"
             )
@@ -635,6 +1244,7 @@ def test_persistent_chat_survives_database_reopen(monkeypatch, tmp_path):
                 "user",
                 "assistant",
             ]
+            assert messages.json()[1]["model"] == "test-model"
     finally:
         main.app.dependency_overrides.pop(get_db, None)
         test_engine.dispose()
@@ -648,6 +1258,29 @@ def test_persistent_chat_survives_database_reopen(monkeypatch, tmp_path):
         autoflush=False,
         autocommit=False,
     )
+    def override_reopened_db():
+        db = ReopenedSessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    main.app.dependency_overrides[get_db] = override_reopened_db
+    try:
+        with TestClient(main.app) as client:
+            resumed = client.post(
+                f"/api/conversations/{conversation_id}/chat",
+                json={"content": "Après redémarrage", "persist": True},
+            )
+            assert resumed.status_code == 200
+            assert resumed.json()["provider"] == "test-provider"
+            assert resumed.json()["model"] == "test-model"
+    finally:
+        main.app.dependency_overrides.pop(get_db, None)
+
+    assert len(system_prompts) == 2
+    assert system_prompts[0] == system_prompts[1]
+
     with ReopenedSessions() as db:
         conversation = db.get(Conversation, conversation_id)
         stored_messages = db.execute(
@@ -660,7 +1293,11 @@ def test_persistent_chat_survives_database_reopen(monkeypatch, tmp_path):
         assert [message.content for message in stored_messages] == [
             "Bonjour Atlas",
             "Bonjour, comment puis-je vous aider ?",
+            "Après redémarrage",
+            "Bonjour, comment puis-je vous aider ?",
         ]
+        assert stored_messages[1].model == "test-model"
+        assert stored_messages[3].model == "test-model"
     reopened_engine.dispose()
 
 
@@ -704,7 +1341,9 @@ def test_council_stream_persists_only_the_user_and_core_synthesis(monkeypatch):
             core_provider_override=None,
             on_update=None,
             knowledge_enabled=False,
+            knowledge_query=None,
         ):
+            assert knowledge_query is None
             if self.fail:
                 raise main.CouncilError("Détail interne confidentiel du fournisseur.")
             assert knowledge_enabled is False

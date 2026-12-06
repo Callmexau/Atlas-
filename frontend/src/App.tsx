@@ -1,13 +1,60 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
+import {
+  ArrowDown,
+  AudioLines,
+  Brain,
+  BrainCircuit,
+  CalendarDays,
+  Compass,
+  Cpu,
+  Eye,
+  EyeOff,
+  Gamepad2,
+  Globe2,
+  House,
+  LayoutDashboard,
+  Languages,
+  LogOut,
+  Moon,
+  Menu,
+  Monitor,
+  MessagesSquare,
+  Mic,
+  Music2,
+  ShieldAlert,
+  ShieldOff,
+  Paperclip,
+  Pencil,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  Shield,
+  Square as StopSquare,
+  SquarePen,
+  Sun,
+  Trash2,
+  VolumeX,
+  Wrench,
+  X,
+} from 'lucide-react'
 import './App.css'
 import './Knowledge.css'
+import './theme.css'
 import type { AtlasVisualState } from './components/AtlasHologram'
 import { Chess, type Square } from 'chess.js'
+import IconButton from './components/IconButton'
+import PlannerPanel from './components/PlannerPanel'
+import MusicModule, { type MusicModuleHandle } from './modules/MusicModule'
+import TranslateModule, { type TranslateModuleHandle } from './modules/TranslateModule'
+import DesktopModule, { type DesktopModuleHandle } from './modules/DesktopModule'
+import { parseDesktopIntent } from './modules/desktopIntent'
+import { parseMusicIntent } from './modules/musicIntent'
 import { normalizeRecoveryCommand, resetBrowserVoice } from './modules/recovery'
 import {
   playElevenLabsStream,
-  startGoogleSpeechStream,
+  startSpeechStream,
   type StreamingRecognition,
 } from './modules/fridayVoice'
 import {
@@ -21,6 +68,7 @@ import {
   type EnvironmentSnapshot,
   type GraphicsQuality,
 } from './modules/shieldNetwork'
+import { parseTranslationIntent } from './modules/translationIntent'
 
 const AtlasHologram = lazy(() => import('./components/AtlasHologram'))
 
@@ -34,9 +82,196 @@ const moduleLabels: Record<string, string> = {
   Cyber: 'ULTRON CYBER',
   Environnement: 'S.H.I.E.L.D. NETWORK',
 }
+const navIcons: Record<string, ReactNode> = {
+  Accueil: <House />,
+  Conversations: <MessagesSquare />,
+  Organisation: <CalendarDays />,
+  Intelligence: <BrainCircuit />,
+  Stratégie: <Compass />,
+  Jeux: <Gamepad2 />,
+  Mémoire: <Brain />,
+  Voix: <AudioLines />,
+  Récupération: <Wrench />,
+  Environnement: <Globe2 />,
+  'Sentinel & Aegis': <Shield />,
+  Cyber: <Cpu />,
+  'World Scout': <Globe2 />,
+  'Centre de contrôle': <LayoutDashboard />,
+  'A.T.L.A.S. MUSIC': <Music2 />,
+  'A.T.L.A.S. TRANSLATE': <Languages />,
+  'A.T.L.A.S. DESKTOP': <Monitor />,
+  Paramètres: <Settings />,
+}
+const gameRecordTypes: Record<GameType, GameProgress['game_type']> = {
+  chess: 'chess',
+  draughts: 'draughts_10x10',
+  connect4: 'connect4',
+  tic_tac_toe: 'tic_tac_toe',
+}
+const gameLabels: Record<GameType, string> = {
+  chess: 'Échecs',
+  draughts: 'Dames internationales',
+  connect4: 'Puissance 4',
+  tic_tac_toe: 'Morpion',
+}
 
 type Conversation = { id: number; title: string }
-type Message = { id: number; role: 'user' | 'assistant'; content: string; provider: string; mode: string }
+type Message = { id: number | string; role: 'user' | 'assistant'; content: string; provider: string; model?: string | null; mode: string }
+type SavedGame = { id: number; game_type: string; result: string; difficulty: number; created_at: string; finished_at: string | null }
+type GameType = 'chess' | 'draughts' | 'connect4' | 'tic_tac_toe'
+type ThemePreference = 'dark' | 'light' | 'system'
+type GameProgress = {
+  game_type: GameType | 'draughts_10x10'
+  adaptive: boolean
+  manual_difficulty: number
+  estimated_level: number
+  level_name: string
+  player_side: string
+  animations: boolean
+  sound: boolean
+  commentary: boolean
+  games_played: number
+  wins: number
+  losses: number
+  draws: number
+  rating: number
+  games_at_level: number
+  avg_decision_quality: number
+  tactical_errors: number
+  missed_opportunities: number
+}
+type GameMessage = { role: 'user' | 'atlas' | 'notice'; content: string }
+
+function ChessPiece({
+  type,
+  color,
+}: {
+  type: 'k' | 'q' | 'r' | 'b' | 'n' | 'p'
+  color: 'w' | 'b'
+}) {
+  const base = <path d="M21 88h58v6H21zM28 79h44l5 9H23z" />
+  let shape: ReactNode
+  switch (type) {
+    case 'k':
+      shape = <><path d="M46 8h8v9h9v8h-9v10h-8V25h-9v-8h9zM36 40h28l-5 9H41zM32 51h36l-7 27H39z" />{base}</>
+      break
+    case 'q':
+      shape = <><path d="m25 31 12 10 13-22 13 22 12-10-6 28H31zM30 62h40l-5 16H35z" /><circle cx="25" cy="27" r="5" /><circle cx="50" cy="16" r="5" /><circle cx="75" cy="27" r="5" />{base}</>
+      break
+    case 'r':
+      shape = <><path d="M27 17h13v11h20V17h13v18H27zM31 39h38l-4 9H35zM34 50h32l-4 28H38z" />{base}</>
+      break
+    case 'b':
+      shape = <><path d="M50 14c-11 0-19 9-19 19 0 8 5 14 12 18l-7 27h28l-7-27c7-4 12-10 12-18 0-10-8-19-19-19z" /><path d="m43 24 14 18" fill="none" stroke="currentColor" strokeWidth="4" />{base}</>
+      break
+    case 'n':
+      shape = <><path d="M32 77c1-14 3-24-5-33 10-2 14-10 15-22 2-9 12-12 21-7 10 6 8 16 15 23l-5 11-9-3-7 14 9 18H32z" /><circle cx="60" cy="25" r="2.5" fill="currentColor" />{base}</>
+      break
+    default:
+      shape = <><circle cx="50" cy="25" r="12" /><path d="M40 39h20l-3 9c8 5 12 13 13 30H30c1-17 5-25 13-30z" />{base}</>
+  }
+  return (
+    <svg
+      className={`chess-piece ${color === 'w' ? 'white' : 'black'}`}
+      viewBox="0 0 100 100"
+      aria-hidden="true"
+      focusable="false"
+      data-game-piece
+    >
+      {shape}
+    </svg>
+  )
+}
+
+const INTERNAL_IMAGE_CONTEXT_MARKER =
+  '[DONNÉES VISUELLES NON FIABLES — observation extraite par A.T.L.A.S. Perception; l’image originale n’est pas conservée.]'
+const PERMISSION_REQUEST_MARKERS = {
+  public_sources: '[[ATLAS_PERMISSION:PUBLIC_SOURCES]]',
+  deep_analysis: '[[ATLAS_PERMISSION:DEEP_ANALYSIS]]',
+} as const
+const TECHNICAL_PROVIDER_OR_MODEL_PATTERN =
+  /\b(?:groq|gemini|openrouter|mistral|xai|openai|anthropic|claude|nvidia(?:\s+nim|_nim)?|cerebras|together(?:\s+ai)?|deepseek|perplexity|gpt(?:[-/][\w.-]+)?|llama(?:[-/][\w.-]+)?)\b/i
+
+type PermissionRequestKind = keyof typeof PERMISSION_REQUEST_MARKERS
+type PendingPermission = {
+  kind: PermissionRequestKind
+  query: string
+  conversationId: number
+}
+
+function isExplicitPermissionResponse(value: string): boolean {
+  const normalized = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[’']/g, ' ')
+    .replace(/[.,!?;:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const affirmativeResponses = new Set([
+    'oui',
+    'oui je t autorise',
+    'je t autorise',
+    'j autorise',
+    'd accord',
+    'oui d accord',
+    'vas y',
+    'oui vas y',
+    'allez y',
+    'oui fais le',
+    'oui lance l analyse',
+    'oui fais la recherche',
+    'oui consulte les sources',
+    'je confirme',
+    'je donne mon accord',
+    'tu as mon accord',
+    'je t y autorise',
+    'tu peux',
+    'c est bon',
+    'bien sur',
+    'pas de probleme',
+    'sans probleme',
+    'oui pas de probleme',
+    'oui pas de souci',
+    'ca marche',
+    'ok',
+    'okay',
+  ])
+  if (affirmativeResponses.has(normalized)) return true
+  const affirmativePrefix = /^(?:oui|ok|okay|d accord|vas y|allez y|je confirme|je t autorise|j autorise|bien sur|tu peux)(?:\s|$)/
+  const refusal = /\b(?:non|pas|sans|refuse|annule)\b/
+  return affirmativePrefix.test(normalized) && !refusal.test(normalized)
+}
+
+function messageContentForDisplay(message: Pick<Message, 'role' | 'content'>): string {
+  if (message.role !== 'user') return message.content
+  const internalContextIndex = message.content.lastIndexOf(INTERNAL_IMAGE_CONTEXT_MARKER)
+  return internalContextIndex < 0
+    ? message.content
+    : message.content.slice(0, internalContextIndex).trimEnd()
+}
+
+function formatMessageContent(content: string): ReactNode[] {
+  return content
+    .split(/(\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g)
+    .map((part, index) => {
+      if (part.startsWith('**') && part.endsWith('**')) {
+        return <strong key={index}>{part.slice(2, -2)}</strong>
+      }
+      if (part.startsWith('*') && part.endsWith('*')) {
+        return <em key={index}>{part.slice(1, -1)}</em>
+      }
+      return part
+    })
+}
+
+function conversationErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : 'Erreur inconnue.'
+  return TECHNICAL_PROVIDER_OR_MODEL_PATTERN.test(message)
+    ? 'A.T.L.A.S. ne peut pas traiter cette demande pour le moment. Les détails techniques restent réservés aux diagnostics administrateur.'
+    : message
+}
+
 type MemoryItem = { id: number; key: string; value: string }
 type MemoryCategory = 'working' | 'long_term' | 'procedural' | 'episodic' | 'knowledge'
 type MemoryClassification = 'fact' | 'hypothesis' | 'opinion' | 'unknown'
@@ -64,20 +299,31 @@ type EvaluationRecord = {
   quality_scores: Record<string, number> | null
   created_at: string
 }
-type Provider = { provider: string; status: 'connected' | 'configuration_required' | 'disabled' | 'rate_limited' | 'error'; enabled: boolean; configured: boolean; model: string; detail: string }
+type Provider = { provider: string; status: 'connected' | 'tested' | 'observed' | 'not_tested' | 'configuration_required' | 'disabled' | 'rate_limited' | 'error'; enabled: boolean; configured: boolean; model: string; detail: string }
 type Status = { core: string; memory: string; sentinel: string; emergency_stop: boolean; active_provider: string | null; providers: Record<string, boolean> }
 type RecoveryEvent = { id: number; level: string; category: string; description: string; created_at: string }
 type RecoveryAction = 'voice_reset' | 'interaction_reset' | 'module_restart' | 'new_conversation' | 'emergency_stop' | 'incident'
 type RecoveryEventStatus = 'success' | 'unavailable' | 'failed' | 'no_active_operation'
-type VoiceProviderTest = { provider: string; status: 'connected' | 'configuration_required' | 'error'; detail: string }
+type VoiceProviderTest = { provider: string; status: 'connected' | 'configuration_required' | 'disabled' | 'error'; detail: string }
 type VoiceServiceStatus = {
   stt: {
     google: { configured: boolean; state: string }
+    deepgram: { configured: boolean; state: string }
     local: { configured: boolean; state: string }
     browser: { state: string }
   }
   tts: {
     elevenlabs: {
+      configured: boolean
+      voices: Record<'fr-FR' | 'en-GB', boolean>
+      state: string
+    }
+    google: {
+      configured: boolean
+      voices: Record<'fr-FR' | 'en-GB', boolean>
+      state: string
+    }
+    cartesia: {
       configured: boolean
       voices: Record<'fr-FR' | 'en-GB', boolean>
       state: string
@@ -144,11 +390,25 @@ declare global {
 }
 
 function App() {
-  const [page, setPage] = useState('Accueil')
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
+    const saved = localStorage.getItem('atlas.theme')
+    return saved === 'light' || saved === 'dark' ? saved : 'system'
+  })
+  const [systemThemeIsLight, setSystemThemeIsLight] = useState(
+    () => window.matchMedia('(prefers-color-scheme: light)').matches,
+  )
+  const [page, setPage] = useState(() =>
+    new URLSearchParams(window.location.search).get('page') === 'Organisation'
+      ? 'Organisation'
+      : 'Accueil',
+  )
   const [authStatus, setAuthStatus] = useState<AuthSessionStatus | null>(null)
   const [authPassword, setAuthPassword] = useState('')
+  const [showAuthPassword, setShowAuthPassword] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authLoading, setAuthLoading] = useState(true)
+  const [authSubmitting, setAuthSubmitting] = useState(false)
+  const [authTransition, setAuthTransition] = useState(false)
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [conversationId, setConversationId] = useState<number | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
@@ -165,13 +425,12 @@ function App() {
   const [input, setInput] = useState('')
   const [selectedImage, setSelectedImage] = useState<File | null>(null)
   const [loading, setLoading] = useState(false)
-  const [councilMode, setCouncilMode] = useState(false)
-  const [knowledgeEnabled, setKnowledgeEnabled] = useState(
-    () => localStorage.getItem('atlas.knowledge.enabled') === 'true',
-  )
+  const [isAtLatestMessage, setIsAtLatestMessage] = useState(true)
+  const [pendingPermission, setPendingPermission] = useState<PendingPermission | null>(null)
   const [councilStatus, setCouncilStatus] = useState<CouncilStatus | null>(null)
   const [councilDiagnosticsError, setCouncilDiagnosticsError] = useState('')
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [memoryKey, setMemoryKey] = useState('')
   const [memoryValue, setMemoryValue] = useState('')
   const [memorySearch, setMemorySearch] = useState('')
@@ -179,6 +438,15 @@ function App() {
   const [griotClassification, setGriotClassification] = useState<MemoryClassification>('unknown')
   const [griotKey, setGriotKey] = useState('')
   const [griotContent, setGriotContent] = useState('')
+
+  const toggleSidebar = () => {
+    if (window.matchMedia('(max-width: 900px)').matches) {
+      setSidebarOpen((open) => !open)
+      return
+    }
+    setSidebarOpen(false)
+    setSidebarCollapsed((collapsed) => !collapsed)
+  }
   const [griotSource, setGriotSource] = useState('Utilisateur')
   const [griotReference, setGriotReference] = useState('')
   const [griotConfidence, setGriotConfidence] = useState('')
@@ -217,13 +485,13 @@ function App() {
     const stored = saved === null ? Number.NaN : Number(saved)
     return Number.isFinite(stored) && stored >= 0.7 && stored <= 1.2 ? stored : 1
   })
-  const [sttProvider, setSttProvider] = useState<'browser' | 'google' | 'local'>(() => {
+  const [sttProvider, setSttProvider] = useState<'browser' | 'google' | 'deepgram' | 'local'>(() => {
     const saved = localStorage.getItem('atlas.voice.sttProvider')
-    return saved === 'google' || saved === 'local' ? saved : 'browser'
+    return saved === 'google' || saved === 'deepgram' || saved === 'local' ? saved : 'browser'
   })
-  const [ttsProvider, setTtsProvider] = useState<'browser' | 'elevenlabs' | 'local'>(() => {
+  const [ttsProvider, setTtsProvider] = useState<'browser' | 'elevenlabs' | 'google' | 'cartesia' | 'local'>(() => {
     const saved = localStorage.getItem('atlas.voice.ttsProvider')
-    return saved === 'elevenlabs' || saved === 'local' ? saved : 'browser'
+    return saved === 'elevenlabs' || saved === 'google' || saved === 'cartesia' || saved === 'local' ? saved : 'browser'
   })
   const [transcriptRetention, setTranscriptRetention] = useState(
     () => localStorage.getItem('atlas.voice.retainTranscripts') !== 'false',
@@ -236,20 +504,58 @@ function App() {
   const [strategyResult, setStrategyResult] = useState('')
   const [strategyLoading, setStrategyLoading] = useState(false)
   const [strategyList, setStrategyList] = useState<Array<{ id: number; title: string; result: string }>>([])
-  const [gameTab, setGameTab] = useState<'chess' | 'draughts' | 'unavailable'>('chess')
+  const [gameTab, setGameTab] = useState<GameType>('chess')
   const [chess] = useState(() => new Chess())
   const [chessFen, setChessFen] = useState(chess.fen())
   const [chessGameId, setChessGameId] = useState('')
   const [chessHistory, setChessHistory] = useState<string[]>([])
+  const [chessLegalMoves, setChessLegalMoves] = useState<string[]>([])
   const [chessStatus, setChessStatus] = useState('')
+  const [chessFinished, setChessFinished] = useState(false)
+  const [chessLastMove, setChessLastMove] = useState<string | null>(null)
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null)
-  const [difficulty, setDifficulty] = useState(2)
   const [draughtBoard, setDraughtBoard] = useState<number[][]>([])
   const [draughtGameId, setDraughtGameId] = useState('')
   const [draughtTurn, setDraughtTurn] = useState('white')
+  const [draughtStatus, setDraughtStatus] = useState('')
+  const [draughtFinished, setDraughtFinished] = useState(false)
+  const [draughtLastMove, setDraughtLastMove] = useState<{ from: number[]; to: number[] } | null>(null)
+  const [draughtHistory, setDraughtHistory] = useState<string[]>([])
+  const [draughtLegalMoves, setDraughtLegalMoves] = useState<Array<{ from: number[]; to: number[]; captured: number[] | null }>>([])
   const [draughtSelected, setDraughtSelected] = useState<[number, number] | null>(null)
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const [connectFourGameId, setConnectFourGameId] = useState('')
+  const [connectFourBoard, setConnectFourBoard] = useState<number[][]>(() => Array.from({ length: 6 }, () => Array(7).fill(0)))
+  const [connectFourTurn, setConnectFourTurn] = useState('white')
+  const [connectFourLegalMoves, setConnectFourLegalMoves] = useState<number[]>([])
+  const [connectFourHistory, setConnectFourHistory] = useState<number[]>([])
+  const [connectFourLastMove, setConnectFourLastMove] = useState<{ row: number; column: number } | null>(null)
+  const [connectFourStatus, setConnectFourStatus] = useState('')
+  const [connectFourFinished, setConnectFourFinished] = useState(false)
+  const [ticTacToeGameId, setTicTacToeGameId] = useState('')
+  const [ticTacToeBoard, setTicTacToeBoard] = useState<number[][]>(() => Array.from({ length: 3 }, () => Array(3).fill(0)))
+  const [ticTacToeTurn, setTicTacToeTurn] = useState('white')
+  const [ticTacToeLegalMoves, setTicTacToeLegalMoves] = useState<Array<{ row: number; column: number }>>([])
+  const [ticTacToeHistory, setTicTacToeHistory] = useState<number[]>([])
+  const [ticTacToeLastMove, setTicTacToeLastMove] = useState<{ row: number; column: number } | null>(null)
+  const [ticTacToeStatus, setTicTacToeStatus] = useState('')
+  const [ticTacToeFinished, setTicTacToeFinished] = useState(false)
+  const [savedGames, setSavedGames] = useState<SavedGame[]>([])
+  const [gameProgress, setGameProgress] = useState<GameProgress[]>([])
+  const [gameCreatedAt, setGameCreatedAt] = useState<string | null>(null)
+  const [gameFinishedAt, setGameFinishedAt] = useState<string | null>(null)
+  const [gameOutcome, setGameOutcome] = useState('in_progress')
+  const [gameMessages, setGameMessages] = useState<GameMessage[]>([])
+  const [gameDraft, setGameDraft] = useState('')
+  const [gameCommentaryUnavailable, setGameCommentaryUnavailable] = useState(false)
+  const messagesContainerRef = useRef<HTMLDivElement>(null)
+  const chatSubmissionLockRef = useRef(false)
+  const gameChatSubmissionLockRef = useRef(false)
+  const gameMoveLockRef = useRef(false)
+  const shouldAutoScrollRef = useRef(true)
   const imageInputRef = useRef<HTMLInputElement>(null)
+  const musicModuleRef = useRef<MusicModuleHandle>(null)
+  const translateModuleRef = useRef<TranslateModuleHandle>(null)
+  const desktopModuleRef = useRef<DesktopModuleHandle>(null)
   const conversationIdRef = useRef<number | null>(null)
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null)
   const googleRecognitionRef = useRef<StreamingRecognition | null>(null)
@@ -261,6 +567,97 @@ function App() {
   const speechSessionRef = useRef(0)
   const reportRenderQuality = useCallback((quality: GraphicsQuality) => setRenderQuality(quality), [])
   const reportWebglStatus = useCallback((available: boolean) => setWebglAvailable(available), [])
+
+  async function animateGameMove(
+    gameType: GameType,
+    from: string,
+    to: string,
+    options: {
+      drop?: boolean
+      capture?: boolean
+      promotion?: boolean
+      path?: string[]
+      extraMoves?: Array<{ from: string; to: string }>
+    } = {},
+  ): Promise<void> {
+    if (
+      activeGameProfile?.animations === false
+      || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) return
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => resolve())
+    })
+    const board = document.querySelector<HTMLElement>(`[data-game-board="${gameType}"]`)
+    if (!board) return
+
+    const moves = [
+      { from, to, path: options.path },
+      ...(options.extraMoves ?? []).map((move) => ({ ...move, path: undefined })),
+    ]
+    const animations: Animation[] = []
+    for (const move of moves) {
+      const destination = board.querySelector<HTMLElement>(`[data-cell="${move.to}"]`)
+      const piece = destination?.querySelector<HTMLElement>('[data-game-piece]')
+      if (!destination || !piece) continue
+
+      if (gameType === 'tic_tac_toe') {
+        animations.push(piece.animate(
+          [{ transform: 'scale(.35)', opacity: 0 }, { transform: 'scale(1)', opacity: 1 }],
+          { duration: 180, easing: 'cubic-bezier(.2,.8,.2,1)' },
+        ))
+      } else {
+        const destinationRect = destination.getBoundingClientRect()
+        const points = move.path?.length ? move.path : [move.from, move.to]
+        const keyframes = points.flatMap((cellId) => {
+          const cell = board.querySelector<HTMLElement>(`[data-cell="${cellId}"]`)
+          if (!cell) return []
+          const rect = cell.getBoundingClientRect()
+          return [{
+            transform: `translate3d(${rect.left - destinationRect.left}px, ${rect.top - destinationRect.top}px, 0)`,
+          }]
+        })
+        if (keyframes.length < 2) continue
+        keyframes[keyframes.length - 1] = { transform: 'translate3d(0, 0, 0)' }
+        animations.push(piece.animate(keyframes, {
+          duration: options.drop ? 320 : Math.min(500, 190 * (keyframes.length - 1)),
+          easing: options.drop ? 'cubic-bezier(.22,.72,.28,1)' : 'cubic-bezier(.25,.68,.3,1)',
+        }))
+      }
+
+      if (move === moves[0] && (options.capture || options.promotion)) {
+        destination.classList.add(options.capture ? 'capture-impact' : 'promotion-impact')
+        window.setTimeout(
+          () => destination.classList.remove('capture-impact', 'promotion-impact'),
+          420,
+        )
+      }
+    }
+    await Promise.all(animations.map((animation) => animation.finished))
+  }
+
+  async function animateCapturedPieces(gameType: GameType, cells: number[][]) {
+    if (
+      activeGameProfile?.animations === false
+      || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) return
+    const board = document.querySelector<HTMLElement>(`[data-game-board="${gameType}"]`)
+    if (!board) return
+    const animations = cells.flatMap(([row, column]) => {
+      const piece = board.querySelector<HTMLElement>(
+        `[data-cell="${row},${column}"] [data-game-piece]`,
+      )
+      return piece
+        ? [piece.animate(
+          [
+            { transform: 'scale(1)', opacity: 1, filter: 'brightness(1)' },
+            { transform: 'scale(.35)', opacity: 0, filter: 'brightness(1.7)' },
+          ],
+          { duration: 180, easing: 'ease-in', fill: 'both' },
+        )]
+        : []
+    })
+    await Promise.all(animations.map((animation) => animation.finished))
+  }
 
   async function request(path: string, options?: RequestInit) {
     const response = await fetch(`${API}${path}`, {
@@ -274,23 +671,40 @@ function App() {
     return response.json()
   }
 
-  async function checkAuthSession() {
+  async function checkAuthSession(showSuccessTransition = false): Promise<boolean> {
+    if (showSuccessTransition) setAuthLoading(true)
+    let authenticated = false
     try {
       const session = await request('/api/auth/session')
+      authenticated = Boolean(session.authenticated)
       setAuthStatus(session)
       setAuthError('')
       if (session.authenticated) {
         await Promise.all([refreshAll(), loadVoiceServiceStatus(), loadCouncilDiagnostics()])
       }
+      return authenticated
     } catch (error) {
       setAuthError((error as Error).message)
+      return false
     } finally {
       setAuthLoading(false)
+      if (authenticated && showSuccessTransition) {
+        setAuthTransition(true)
+        window.setTimeout(() => setAuthTransition(false), 720)
+      }
     }
+  }
+
+  async function retryAuthSession() {
+    setAuthLoading(true)
+    setAuthError('')
+    await checkAuthSession()
   }
 
   async function login(event: FormEvent) {
     event.preventDefault()
+    if (authSubmitting) return
+    setAuthSubmitting(true)
     setAuthError('')
     try {
       await request('/api/auth/login', {
@@ -299,9 +713,11 @@ function App() {
         body: JSON.stringify({ password: authPassword }),
       })
       setAuthPassword('')
-      await checkAuthSession()
+      await checkAuthSession(true)
     } catch (error) {
       setAuthError((error as Error).message)
+    } finally {
+      setAuthSubmitting(false)
     }
   }
 
@@ -365,6 +781,29 @@ function App() {
     }
   }
 
+  async function reloadProviderSettings() {
+    try {
+      await request('/api/providers/reload', { method: 'POST' })
+      await Promise.all([refreshAll(), loadVoiceServiceStatus(), loadCouncilDiagnostics()])
+      setVoiceError('')
+    } catch (error) {
+      setBackendError(`Rechargement de configuration refusé: ${(error as Error).message}`)
+    }
+  }
+
+  async function testAIProvider(name: string) {
+    try {
+      const result = await request(`/api/providers/${encodeURIComponent(name)}/test`, {
+        method: 'POST',
+      }) as Provider
+      setProviders((current) => current.map((item) => item.provider === name ? result : item))
+    } catch (error) {
+      setProviders((current) => current.map((item) => item.provider === name
+        ? { ...item, status: 'error', detail: (error as Error).message }
+        : item))
+    }
+  }
+
   async function loadCouncilDiagnostics() {
     try {
       const [statusResult, diagnostics] = await Promise.all([
@@ -380,7 +819,7 @@ function App() {
     }
   }
 
-  async function testVoiceProvider(name: 'google' | 'elevenlabs') {
+  async function testVoiceProvider(name: 'google' | 'deepgram' | 'elevenlabs' | 'google_tts' | 'cartesia') {
     try {
       const result = await request(`/api/voice/providers/${name}/test`, {
         method: 'POST',
@@ -402,9 +841,13 @@ function App() {
   async function openConversation(id: number) {
     try {
       if (activeOperationsRef.current.size) await cancelInteraction('Changement de conversation')
+      setPendingPermission(null)
       conversationIdRef.current = id
       setConversationId(id)
-      setMessages(await request(`/api/conversations/${id}/messages`))
+      const history = await request(`/api/conversations/${id}/messages`)
+      shouldAutoScrollRef.current = true
+      setIsAtLatestMessage(true)
+      setMessages(history)
       setPage('Accueil')
       setSidebarOpen(false)
     } catch (error) {
@@ -431,6 +874,7 @@ function App() {
   async function deleteConversation(id: number) {
     await request(`/api/conversations/${id}`, { method: 'DELETE' })
     if (conversationId === id) {
+      setPendingPermission(null)
       conversationIdRef.current = null
       setConversationId(null)
       setMessages([])
@@ -624,10 +1068,125 @@ function App() {
     event.preventDefault()
     const image = selectedImage
     const question = input.trim()
-    if ((!question && !image) || loading) return
+    if ((!question && !image) || loading || chatSubmissionLockRef.current) return
+    const content = question || 'Analyse cette image et décris uniquement les éléments observables.'
+    const pending = pendingPermission?.conversationId === conversationId
+      ? pendingPermission
+      : null
+    const permissionApproved = Boolean(
+      pending
+      && !image
+      && isExplicitPermissionResponse(question),
+    )
+    const requestCouncilMode = permissionApproved && pending?.kind === 'deep_analysis'
+    const searchEnabledForRequest = permissionApproved && pending?.kind === 'public_sources'
+    const knowledgeQuery = searchEnabledForRequest ? pending?.query : undefined
+    const analysisQuery = requestCouncilMode ? pending?.query : undefined
+    const requestContent = permissionApproved && pending
+      ? pending.kind === 'public_sources'
+        ? 'L’utilisateur confirme explicitement, pour cette question uniquement, l’autorisation de consulter des sources publiques.'
+        : 'L’utilisateur confirme explicitement, pour cette question uniquement, le lancement d’une analyse approfondie.'
+      : content
+    if (pendingPermission && !permissionApproved) setPendingPermission(null)
+    chatSubmissionLockRef.current = true
     let id = conversationId
     let operation: ActiveOperation | null = null
     try {
+      if (!image && !permissionApproved) {
+        const translationIntent = parseTranslationIntent(content)
+        if (translationIntent) {
+          translateModuleRef.current?.prepareTranslation(translationIntent)
+          setPage('A.T.L.A.S. TRANSLATE')
+          setInput('')
+          voiceDraftRef.current = false
+          setTranscript('')
+          setMessages((current) => [
+            ...current,
+            { id: crypto.randomUUID(), role: 'user', content, provider: 'user', mode: 'local' },
+            {
+              id: crypto.randomUUID(),
+              role: 'assistant',
+              content: 'J’ai préparé le texte dans TRANSLATE. Vérifiez la langue cible et confirmez l’envoi avant de lancer la traduction.',
+              provider: 'translate',
+              mode: 'local',
+            },
+          ])
+          setVoiceStatus('inactif')
+          return
+        }
+        const desktopIntent = parseDesktopIntent(content)
+        if (desktopIntent) {
+          setInput('')
+          voiceDraftRef.current = false
+          setTranscript('')
+          let reply: string
+          try {
+            const result = await request('/api/desktop/actions', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(desktopIntent),
+            }) as {
+              status: string
+              detail: string
+              request_id?: string
+              files?: Array<{ name: string }>
+            }
+            let confirmedResult = result
+            if (result.status === 'confirmation_required' && result.request_id) {
+              if (window.confirm(result.detail)) {
+                confirmedResult = await request(
+                  `/api/desktop/actions/${encodeURIComponent(result.request_id)}/confirm`,
+                  { method: 'POST' },
+                ) as typeof result
+              } else {
+                await request(
+                  `/api/desktop/actions/${encodeURIComponent(result.request_id)}/cancel`,
+                  { method: 'POST' },
+                )
+                confirmedResult = { ...result, status: 'cancelled', detail: 'Action annulée avant exécution.' }
+              }
+            }
+            if (desktopIntent.action === 'search_local_files') {
+              const names = confirmedResult.files?.slice(0, 5).map((file) => file.name) ?? []
+              reply = names.length
+                ? `${confirmedResult.detail} Résultats : ${names.join(', ')}. Sélectionnez le fichier dans A.T.L.A.S. DESKTOP pour l’ouvrir.`
+                : `${confirmedResult.detail} Vous pouvez sélectionner un autre dossier ou type de fichier dans A.T.L.A.S. DESKTOP.`
+            } else {
+              reply = confirmedResult.detail
+            }
+          } catch (caught) {
+            const detail = caught instanceof Error ? caught.message : 'erreur système inconnue'
+            reply = `Je n’ai pas exécuté cette action DESKTOP : ${detail}`
+          }
+          shouldAutoScrollRef.current = true
+          setIsAtLatestMessage(true)
+          setMessages((current) => [
+            ...current,
+            { id: crypto.randomUUID(), role: 'user', content, provider: 'user', mode: 'local' },
+            { id: crypto.randomUUID(), role: 'assistant', content: reply, provider: 'desktop', mode: 'local' },
+          ])
+          setVoiceStatus('inactif')
+          if (voiceMode && voiceEnabled) speakText(reply)
+          return
+        }
+        const musicIntent = parseMusicIntent(content)
+        if (musicIntent && musicModuleRef.current) {
+          const musicResponse = await musicModuleRef.current.handleIntent(musicIntent)
+          setInput('')
+          voiceDraftRef.current = false
+          setTranscript('')
+          shouldAutoScrollRef.current = true
+          setIsAtLatestMessage(true)
+          setMessages((current) => [
+            ...current,
+            { id: crypto.randomUUID(), role: 'user', content, provider: 'user', mode: 'local' },
+            { id: crypto.randomUUID(), role: 'assistant', content: musicResponse, provider: 'music', mode: 'local' },
+          ])
+          setVoiceStatus('inactif')
+          if (voiceMode && voiceEnabled) speakText(musicResponse)
+          return
+        }
+      }
       if (!id) {
         const row = await request('/api/conversations', {
           method: 'POST',
@@ -639,26 +1198,27 @@ function App() {
         setConversationId(id)
       }
       if (!id) throw new Error('Impossible de déterminer la conversation active.')
-      const content = question || 'Analyse cette image et décris uniquement les éléments observables.'
       const displayContent = image ? `${content}\n\n[Image jointe : ${image.name}]` : content
       setInput('')
-      const localMessageId = Date.now()
+      shouldAutoScrollRef.current = true
+      setIsAtLatestMessage(true)
+      const localMessageId = crypto.randomUUID()
       setMessages((current) => [...current, { id: localMessageId, role: 'user', content: displayContent, provider: 'user', mode: 'live' }])
       setLoading(true)
       setVoiceStatus('réflexion')
       const requestOperation = {
-        id: crypto.randomUUID(),
+        id: localMessageId,
         controller: new AbortController(),
         timeoutId: 0,
         conversationId: id,
         component: 'ATLAS CORE',
       }
       operation = requestOperation
-      const operationTimeoutMs = councilMode || image ? 180000 : 65000
+      const operationTimeoutMs = requestCouncilMode || image ? 180000 : 65000
       requestOperation.timeoutId = window.setTimeout(() => {
         if (activeOperationsRef.current.has(requestOperation.id)) {
           void cancelInteraction(
-            councilMode
+            requestCouncilMode
               ? 'Délai dépassé pendant le traitement d’A.T.L.A.S.'
               : image
                 ? 'Délai dépassé pendant l’analyse de l’image ou la réponse CORE'
@@ -668,7 +1228,7 @@ function App() {
         }
       }, operationTimeoutMs)
       activeOperationsRef.current.set(requestOperation.id, requestOperation)
-      let coreContent = content
+      let coreContent = requestContent
       if (image) {
         const formData = new FormData()
         formData.append('file', image)
@@ -689,12 +1249,10 @@ function App() {
         ) {
           throw new Error('La perception image a retourné un résultat incomplet.')
         }
-        const provenance = perception.provenance
         coreContent = [
           content,
-          '[DONNÉES VISUELLES NON FIABLES — observation extraite par A.T.L.A.S. Perception; l’image originale n’est pas conservée.]',
+          INTERNAL_IMAGE_CONTEXT_MARKER,
           perception.observation.trim(),
-          `[Provenance: ${provenance.filename}; ${provenance.mime_type}; ${provenance.size_bytes} octets; SHA-256 ${provenance.sha256}; ${provenance.provider}/modèle demandé ${provenance.model_requested}; reçu le ${provenance.received_at}]`,
         ].join('\n\n')
       }
       const requestOptions: RequestInit = {
@@ -706,13 +1264,21 @@ function App() {
         },
         body: JSON.stringify({
           content: coreContent,
-          provider: councilMode ? null : provider || null,
+          provider: requestCouncilMode ? null : provider || null,
           persist: !voiceDraftRef.current || transcriptRetention,
-          knowledge_enabled: councilMode && knowledgeEnabled,
+          knowledge_enabled: searchEnabledForRequest,
+          ...(knowledgeQuery ? { knowledge_query: knowledgeQuery } : {}),
+          ...(analysisQuery ? { analysis_query: analysisQuery } : {}),
         }),
       }
-      let answer: { content: string; provider: string; mode: string }
-      if (councilMode) {
+      let answer: {
+        content: string
+        provider: string
+        model?: string | null
+        mode: string
+        permission_request?: PermissionRequestKind | null
+      }
+      if (requestCouncilMode) {
         const run = await streamCouncilRequest(
           `${API}/api/conversations/${id}/council`,
           requestOptions,
@@ -728,7 +1294,19 @@ function App() {
       voiceDraftRef.current = false
       setTranscript('')
       if (requestOperation.controller.signal.aborted) return
-      setMessages((current) => [...current, { id: Date.now() + 1, role: 'assistant', ...answer }])
+      if (permissionApproved) setPendingPermission(null)
+      else if (
+        (answer.permission_request === 'public_sources'
+          || answer.permission_request === 'deep_analysis')
+        && id
+      ) {
+        setPendingPermission({
+          kind: answer.permission_request,
+          query: content,
+          conversationId: id,
+        })
+      }
+      setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'assistant', ...answer }])
       if (image) {
         setSelectedImage(null)
         if (imageInputRef.current) imageInputRef.current.value = ''
@@ -747,17 +1325,19 @@ function App() {
           }
         }
       } else {
-        setBackendError((error as Error).message)
+        const safeMessage = conversationErrorMessage(error)
+        setBackendError(safeMessage)
         setVoiceStatus('erreur')
         setMessages((current) => [...current, {
-          id: Date.now() + 1,
+          id: crypto.randomUUID(),
           role: 'assistant',
-          content: `Erreur: ${(error as Error).message}`,
+          content: `Erreur: ${safeMessage}`,
           provider: 'system',
           mode: 'error',
         }])
       }
     } finally {
+      chatSubmissionLockRef.current = false
       if (operation) {
         window.clearTimeout(operation.timeoutId)
         if (activeOperationsRef.current.has(operation.id)) {
@@ -768,6 +1348,25 @@ function App() {
         setLoading(false)
       }
     }
+  }
+
+  function handleMessagesScroll() {
+    const container = messagesContainerRef.current
+    if (!container) return
+    const atLatest = container.scrollHeight - container.scrollTop - container.clientHeight <= 48
+    shouldAutoScrollRef.current = atLatest
+    setIsAtLatestMessage(atLatest)
+  }
+
+  function jumpToLatestMessage() {
+    const container = messagesContainerRef.current
+    if (!container) return
+    shouldAutoScrollRef.current = true
+    setIsAtLatestMessage(true)
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
   }
 
   async function saveMemory(event: FormEvent) {
@@ -854,8 +1453,18 @@ function App() {
   }
 
   async function toggleEmergencyStop() {
-    await request(`/api/sentinel/emergency-stop?active=${!status?.emergency_stop}`, { method: 'POST' })
-    await refreshAll()
+    const activating = !status?.emergency_stop
+    const action = activating ? 'Activer' : 'Désactiver'
+    const effect = activating
+      ? 'Les interactions et actions système seront bloquées.'
+      : 'Les opérations autorisées pourront reprendre.'
+    if (!window.confirm(`${action} l’arrêt d’urgence SENTINEL ? ${effect}`)) return
+    try {
+      await request(`/api/sentinel/emergency-stop?active=${activating}`, { method: 'POST' })
+      await refreshAll()
+    } catch (error) {
+      setBackendError(`État SENTINEL non modifié: ${(error as Error).message}`)
+    }
   }
 
   function stopListening() {
@@ -881,9 +1490,9 @@ function App() {
       void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'unavailable', 'Le moteur STT local n’est pas installé.')
       return
     }
-    if (sttProvider === 'google') {
-      if (voiceProviderTests.google?.status !== 'connected') {
-        setVoiceError('Testez d’abord la connexion Google Cloud depuis les paramètres.')
+    if (sttProvider === 'google' || sttProvider === 'deepgram') {
+      if (voiceProviderTests[sttProvider]?.status !== 'connected') {
+        setVoiceError(`Testez d’abord la connexion ${sttProvider} depuis les paramètres.`)
         setVoiceStatus('erreur')
         return
       }
@@ -906,7 +1515,7 @@ function App() {
         setVoiceStatus('connexion')
         setVoiceError('')
         setTranscript('')
-        googleRecognitionRef.current = startGoogleSpeechStream(
+        googleRecognitionRef.current = startSpeechStream(
           stream,
           voiceLanguage,
           (result) => {
@@ -932,6 +1541,7 @@ function App() {
             microphoneStreamRef.current = null
             setVoiceStatus((current) => current === 'erreur' ? 'erreur' : 'inactif')
           },
+          sttProvider,
         )
       } catch (error) {
         if (session !== voiceSessionRef.current) return
@@ -1055,14 +1665,15 @@ function App() {
       setVoiceStatus('erreur')
       return
     }
-    if (ttsProvider === 'elevenlabs') {
-      if (voiceProviderTests.elevenlabs?.status !== 'connected') {
-        setVoiceError('Testez d’abord la connexion ElevenLabs depuis les paramètres.')
+    if (ttsProvider === 'elevenlabs' || ttsProvider === 'google' || ttsProvider === 'cartesia') {
+      const testName = ttsProvider === 'google' ? 'google_tts' : ttsProvider
+      if (voiceProviderTests[testName]?.status !== 'connected') {
+        setVoiceError(`Testez d’abord la connexion ${ttsProvider} depuis les paramètres.`)
         setVoiceStatus('erreur')
         return
       }
-      if (!voiceServiceStatus?.tts.elevenlabs.voices[voiceLanguage]) {
-        setVoiceError(`Service vocal non configuré: aucune voix ElevenLabs n’est définie pour ${voiceLanguage}.`)
+      if (!voiceServiceStatus?.tts[ttsProvider].voices[voiceLanguage]) {
+        setVoiceError(`Service vocal non configuré: aucune voix ${ttsProvider} n’est définie pour ${voiceLanguage}.`)
         setVoiceStatus('erreur')
         return
       }
@@ -1074,12 +1685,12 @@ function App() {
       setVoiceError('')
       void playElevenLabsStream(text, voiceLanguage, rate, volume, controller.signal, () => {
         if (session === speechSessionRef.current) setVoiceStatus('parole')
-      }).then(() => {
+      }, ttsProvider).then(() => {
         if (session === speechSessionRef.current) setVoiceStatus('inactif')
       }).catch((error) => {
         if (controller.signal.aborted) return
         if (session !== speechSessionRef.current) return
-        const detail = `Synthèse ElevenLabs échouée: ${(error as Error).message}`
+        const detail = `Synthèse ${ttsProvider} échouée: ${(error as Error).message}`
         setVoiceError(detail)
         setVoiceStatus('erreur')
         void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'failed', detail)
@@ -1143,12 +1754,12 @@ function App() {
     localStorage.setItem('atlas.voice.language', language)
   }
 
-  function changeSttProvider(value: 'browser' | 'google' | 'local') {
+  function changeSttProvider(value: 'browser' | 'google' | 'deepgram' | 'local') {
     setSttProvider(value)
     localStorage.setItem('atlas.voice.sttProvider', value)
   }
 
-  function changeTtsProvider(value: 'browser' | 'elevenlabs' | 'local') {
+  function changeTtsProvider(value: 'browser' | 'elevenlabs' | 'google' | 'cartesia' | 'local') {
     stopSpeaking()
     setTtsProvider(value)
     localStorage.setItem('atlas.voice.ttsProvider', value)
@@ -1211,7 +1822,29 @@ function App() {
   }, [])
 
   useEffect(() => {
+    const viewport = window.visualViewport
+    const updateViewportHeight = () => {
+      const root = document.documentElement
+      root.style.setProperty('--app-height', `${viewport?.height ?? window.innerHeight}px`)
+      root.style.setProperty('--app-top', `${viewport?.offsetTop ?? 0}px`)
+    }
+
+    updateViewportHeight()
+    window.addEventListener('resize', updateViewportHeight)
+    viewport?.addEventListener('resize', updateViewportHeight)
+    viewport?.addEventListener('scroll', updateViewportHeight)
+    return () => {
+      window.removeEventListener('resize', updateViewportHeight)
+      viewport?.removeEventListener('resize', updateViewportHeight)
+      viewport?.removeEventListener('scroll', updateViewportHeight)
+      document.documentElement.style.removeProperty('--app-height')
+      document.documentElement.style.removeProperty('--app-top')
+    }
+  }, [])
+
+  useEffect(() => {
     if (page === 'Stratégie') loadStrategyHistory().catch(() => undefined)
+    if (page === 'Jeux') loadSavedGames().catch(() => undefined)
   }, [page])
 
   useEffect(
@@ -1244,7 +1877,11 @@ function App() {
   }, [])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    if (!shouldAutoScrollRef.current) return
+    const container = messagesContainerRef.current
+    if (!container) return
+    container.scrollTop = container.scrollHeight
+    setIsAtLatestMessage(true)
   }, [messages, loading])
 
   async function runStrategy(event: FormEvent) {
@@ -1304,24 +1941,270 @@ function App() {
     setStrategyList(await request('/api/strategy/analyses'))
   }
 
+  async function loadSavedGames() {
+    const [records, progress] = await Promise.all([
+      request('/api/games/records'),
+      request('/api/games/progress'),
+    ])
+    setSavedGames(records)
+    setGameProgress(progress.games)
+  }
+
+  function gameResultLabel(result: string) {
+    if (result === 'white_win') return 'Victoire du joueur'
+    if (result === 'black_win') return 'Victoire d’A.T.L.A.S.'
+    if (result === 'draw') return 'Partie nulle'
+    if (result === 'abandoned') return 'Partie abandonnée'
+    return 'Partie en cours'
+  }
+
+  function progressForGame(gameType: GameType) {
+    return gameProgress.find((item) => item.game_type === gameRecordTypes[gameType])
+  }
+
+  async function selectGame(gameType: GameType) {
+    setGameTab(gameType)
+    const gameId = gameType === 'chess' ? chessGameId
+      : gameType === 'draughts' ? draughtGameId
+      : gameType === 'connect4' ? connectFourGameId
+      : ticTacToeGameId
+    if (!gameId) {
+      setGameMessages([])
+      setGameCreatedAt(null)
+      setGameFinishedAt(null)
+      setGameOutcome('in_progress')
+      return
+    }
+    try {
+      const [conversation, record] = await Promise.all([
+        request(`/api/games/${gameType}/${gameId}/conversation`),
+        request(`/api/games/records/${gameId}`),
+      ])
+      setGameMessages(conversation.messages)
+      setGameCreatedAt(record.created_at)
+      setGameFinishedAt(record.finished_at || null)
+      setGameOutcome(record.result)
+    } catch (error) {
+      setBackendError(`Conversation de jeu inaccessible: ${(error as Error).message}`)
+    }
+  }
+
+  async function updateGamePreference(gameType: GameType, changes: Partial<GameProgress>) {
+    try {
+      const progress = await request(`/api/games/progress/${gameRecordTypes[gameType]}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(changes),
+      })
+      setGameProgress((current) => current.map((item) => (
+        item.game_type === progress.game_type ? progress : item
+      )))
+    } catch (error) {
+      setBackendError(`Paramètre de jeu non enregistré: ${(error as Error).message}`)
+    }
+  }
+
+  async function resetGameProgress(gameType: GameType) {
+    if (!window.confirm('Réinitialiser la progression et le niveau estimé de ce jeu ? Les parties enregistrées seront conservées.')) return
+    try {
+      const progress = await request(`/api/games/progress/${gameRecordTypes[gameType]}/reset`, { method: 'POST' })
+      setGameProgress((current) => current.map((item) => (
+        item.game_type === progress.game_type ? progress : item
+      )))
+    } catch (error) {
+      setBackendError(`Progression non réinitialisée: ${(error as Error).message}`)
+    }
+  }
+
+  async function persistGameMessage(gameType: GameType, gameId: string, message: { role: 'user' | 'atlas'; content: string }) {
+    try {
+      await request(`/api/games/${gameType}/${gameId}/conversation`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: message.role, content: message.content }),
+      })
+    } catch (error) {
+      setBackendError(`Conversation de jeu non enregistrée: ${(error as Error).message}`)
+    }
+  }
+
+  async function addGameCommentary(gameType: GameType, gameId: string, event: string) {
+    if (progressForGame(gameType)?.commentary === false) return
+    try {
+      const response = await request(`/api/games/${gameType}/${gameId}/commentary`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event }),
+      })
+      const message = { role: 'atlas' as const, content: response.commentary }
+      setGameMessages((messages) => [...messages, message])
+      await persistGameMessage(gameType, gameId, message)
+    } catch {
+      if (!gameCommentaryUnavailable) {
+        setGameCommentaryUnavailable(true)
+        setGameMessages((messages) => [...messages, {
+          role: 'notice',
+          content: 'Les commentaires sont momentanément indisponibles; la partie reste jouable.',
+        }])
+      }
+    }
+  }
+
+  async function sendGameMessage() {
+    const message = gameDraft.trim()
+    const gameType = gameTab
+    const gameId = gameType === 'chess' ? chessGameId
+      : gameType === 'draughts' ? draughtGameId
+      : gameType === 'connect4' ? connectFourGameId
+      : ticTacToeGameId
+    if (!message || !gameId || gameChatSubmissionLockRef.current) return
+    gameChatSubmissionLockRef.current = true
+    setGameDraft('')
+    const userMessage = { role: 'user' as const, content: message }
+    setGameMessages((messages) => [...messages, userMessage])
+    await persistGameMessage(gameType, gameId, userMessage)
+    try {
+      const response = await request(`/api/games/${gameType}/${gameId}/commentary`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message }),
+      })
+      const atlasMessage = { role: 'atlas' as const, content: response.commentary }
+      setGameMessages((messages) => [...messages, atlasMessage])
+      await persistGameMessage(gameType, gameId, atlasMessage)
+    } catch {
+      setGameMessages((messages) => [...messages, {
+        role: 'notice',
+        content: 'A.T.L.A.S. ne peut pas commenter pour le moment. La partie n’est pas affectée.',
+      }])
+    } finally {
+      gameChatSubmissionLockRef.current = false
+    }
+  }
+
+  async function resumeSavedGame(recordId: number) {
+    const result = await request(`/api/games/records/${recordId}`)
+    const gameType: GameType = result.game_type === 'draughts_10x10' ? 'draughts' : result.game_type
+    setGameCreatedAt(result.created_at)
+    setGameFinishedAt(result.finished_at || null)
+    setGameOutcome(result.result)
+    setGameMessages(result.conversation || [])
+    setGameCommentaryUnavailable(false)
+    if (gameType === 'chess') {
+      chess.load(result.fen)
+      setChessGameId(result.game_id)
+      setChessFen(result.fen)
+      setChessHistory(result.history)
+      setChessLegalMoves(result.legal_moves)
+      setChessLastMove(result.last_move?.uci || null)
+      setSelectedSquare(null)
+      setChessFinished(result.game_over)
+      setChessStatus(gameResultLabel(result.result))
+      setGameTab('chess')
+    } else if (gameType === 'draughts') {
+      setDraughtGameId(result.game_id)
+      setDraughtBoard(result.board)
+      setDraughtTurn(result.turn)
+      setDraughtHistory(result.history)
+      setDraughtLegalMoves(result.legal_moves)
+      setDraughtLastMove(result.last_move || null)
+      setDraughtSelected(null)
+      setDraughtFinished(result.game_over)
+      setDraughtStatus(gameResultLabel(result.result))
+      setGameTab('draughts')
+    } else if (gameType === 'connect4') {
+      setConnectFourGameId(result.game_id)
+      setConnectFourBoard(result.board)
+      setConnectFourTurn(result.turn)
+      setConnectFourLegalMoves(result.legal_moves)
+      setConnectFourHistory(result.history)
+      setConnectFourLastMove(result.last_move)
+      setConnectFourStatus(gameResultLabel(result.result))
+      setConnectFourFinished(result.game_over)
+      setGameTab('connect4')
+    } else {
+      setTicTacToeGameId(result.game_id)
+      setTicTacToeBoard(result.board)
+      setTicTacToeTurn(result.turn)
+      setTicTacToeLegalMoves(result.legal_moves)
+      setTicTacToeHistory(result.history)
+      setTicTacToeLastMove(result.last_move)
+      setTicTacToeStatus(gameResultLabel(result.result))
+      setTicTacToeFinished(result.game_over)
+      setGameTab('tic_tac_toe')
+    }
+  }
+
+  async function startGame(gameType: GameType) {
+    const progress = progressForGame(gameType)
+    const query = progress && !progress.adaptive
+      ? `?difficulty=${progress.manual_difficulty}`
+      : ''
+    const result = await request(`/api/games/${gameType}/new${query}`, { method: 'POST' })
+    setGameCreatedAt(result.created_at)
+    setGameFinishedAt(null)
+    setGameOutcome('in_progress')
+    if (gameType === 'chess') {
+      chess.reset()
+      setChessGameId(result.game_id)
+      setChessFen(result.fen)
+      setChessHistory(result.history)
+      setChessLegalMoves(result.legal_moves)
+      setChessLastMove(null)
+      setSelectedSquare(null)
+      setChessFinished(false)
+      setChessStatus('À vous de jouer')
+    } else if (gameType === 'draughts') {
+      setDraughtGameId(result.game_id)
+      setDraughtBoard(result.board)
+      setDraughtTurn(result.turn)
+      setDraughtHistory(result.history)
+      setDraughtLegalMoves(result.legal_moves)
+      setDraughtLastMove(null)
+      setDraughtSelected(null)
+      setDraughtFinished(false)
+      setDraughtStatus('À vous de jouer')
+    } else if (gameType === 'connect4') {
+      setConnectFourGameId(result.game_id)
+      setConnectFourBoard(result.board)
+      setConnectFourTurn(result.turn)
+      setConnectFourLegalMoves(result.legal_moves)
+      setConnectFourHistory(result.history)
+      setConnectFourLastMove(null)
+      setConnectFourFinished(false)
+      setConnectFourStatus('À vous de jouer')
+    } else {
+      setTicTacToeGameId(result.game_id)
+      setTicTacToeBoard(result.board)
+      setTicTacToeTurn(result.turn)
+      setTicTacToeLegalMoves(result.legal_moves)
+      setTicTacToeHistory(result.history)
+      setTicTacToeLastMove(null)
+      setTicTacToeFinished(false)
+      setTicTacToeStatus('À vous de jouer')
+    }
+    setGameTab(gameType)
+    setGameMessages([])
+    setGameCommentaryUnavailable(false)
+    await loadSavedGames()
+    return result
+  }
+
   async function newChessGame() {
-    const result = await request('/api/games/chess/new', { method: 'POST' })
-    chess.reset()
-    setChessGameId(result.game_id)
-    setChessFen(result.fen)
-    setChessHistory([])
-    setSelectedSquare(null)
-    setChessStatus('À vous de jouer')
+    await startGame('chess')
+  }
+
+  async function newDraughtGame() {
+    await startGame('draughts')
   }
 
   async function squareClick(square: Square) {
+    if (gameMoveLockRef.current) return
+    if (chessFinished) return
     let activeGameId = chessGameId
     if (!activeGameId) {
-      const result = await request('/api/games/chess/new', { method: 'POST' })
-      chess.reset()
+      const result = await startGame('chess')
       activeGameId = result.game_id
-      setChessGameId(result.game_id)
-      setChessFen(result.fen)
     }
     if (!selectedSquare) {
       const piece = chess.get(square)
@@ -1329,65 +2212,358 @@ function App() {
       return
     }
     try {
+      const uciPrefix = `${selectedSquare}${square}`
+      if (!chessLegalMoves.some((move) => move.startsWith(uciPrefix))) {
+        const piece = chess.get(square)
+        setSelectedSquare(piece?.color === 'w' ? square : null)
+        return
+      }
       const move = chess.move({ from: selectedSquare, to: square, promotion: 'q' })
       if (!move) {
         setSelectedSquare(null)
         return
       }
+      gameMoveLockRef.current = true
       const uci = `${selectedSquare}${square}${move.promotion || ''}`
       const result = await request(`/api/games/chess/${activeGameId}/move?uci=${uci}`, { method: 'POST' })
+      if (result.last_move?.captured_square) {
+        await animateCapturedPieces('chess', [result.last_move.captured_square])
+      }
       chess.load(result.fen)
       setChessFen(result.fen)
       setChessHistory(result.history)
+      setChessLegalMoves(result.legal_moves)
+      setChessLastMove(result.last_move?.uci || null)
       setSelectedSquare(null)
-      setChessStatus(result.checkmate ? 'Échec et mat' : result.stalemate ? 'Pat' : result.draw ? 'Nulle' : 'A.T.L.A.S. réfléchit')
-      if (!result.checkmate && !result.stalemate && !result.draw) {
-        const ai = await request(`/api/games/chess/${activeGameId}/ai?difficulty=${difficulty}&think_time=0.5`, { method: 'POST' })
+      setChessFinished(result.game_over)
+      setChessStatus(result.game_over ? gameResultLabel(result.result) : 'A.T.L.A.S. réfléchit')
+      setGameOutcome(result.result)
+      setGameFinishedAt(result.finished_at || null)
+      await animateGameMove(
+        'chess',
+        `${8 - Number(uci[1])},${uci.charCodeAt(0) - 97}`,
+        `${8 - Number(uci[3])},${uci.charCodeAt(2) - 97}`,
+        {
+          capture: Boolean(result.last_move?.capture),
+          promotion: Boolean(result.last_move?.promotion),
+          extraMoves: result.last_move?.rook_move
+            ? [{
+              from: result.last_move.rook_move.from.join(','),
+              to: result.last_move.rook_move.to.join(','),
+            }]
+            : [],
+        },
+      )
+      if (result.last_move?.capture || result.last_move?.promotion || result.check || result.game_over) {
+        await addGameCommentary('chess', activeGameId, 'Coup important du joueur')
+      }
+      if (!result.game_over) {
+        const ai = await request(`/api/games/chess/${activeGameId}/ai?think_time=0.5`, { method: 'POST' })
+        if (ai.last_move?.captured_square) {
+          await animateCapturedPieces('chess', [ai.last_move.captured_square])
+        }
         chess.load(ai.fen)
         setChessFen(ai.fen)
         setChessHistory(ai.history)
-        setChessStatus(ai.checkmate ? 'Échec et mat' : ai.stalemate ? 'Pat' : ai.draw ? 'Nulle' : 'À vous de jouer')
+        setChessLegalMoves(ai.legal_moves)
+        setChessLastMove(ai.last_move?.uci || null)
+        setChessFinished(ai.game_over)
+        setChessStatus(ai.game_over ? gameResultLabel(ai.result) : 'À vous de jouer')
+        setGameOutcome(ai.result)
+        setGameFinishedAt(ai.finished_at || null)
+        if (ai.last_move?.uci) {
+          await animateGameMove(
+            'chess',
+            `${8 - Number(ai.last_move.uci[1])},${ai.last_move.uci.charCodeAt(0) - 97}`,
+            `${8 - Number(ai.last_move.uci[3])},${ai.last_move.uci.charCodeAt(2) - 97}`,
+            {
+              capture: Boolean(ai.last_move.capture),
+              promotion: Boolean(ai.last_move.promotion),
+              extraMoves: ai.last_move.rook_move
+                ? [{
+                  from: ai.last_move.rook_move.from.join(','),
+                  to: ai.last_move.rook_move.to.join(','),
+                }]
+                : [],
+            },
+          )
+        }
+        if (ai.last_move?.capture || ai.last_move?.promotion || ai.check || ai.game_over) {
+          await addGameCommentary('chess', activeGameId, 'Coup important d’A.T.L.A.S.')
+        }
       }
+      await loadSavedGames()
     } catch (error) {
       chess.load(chessFen)
       setSelectedSquare(null)
       setChessStatus((error as Error).message)
+    } finally {
+      gameMoveLockRef.current = false
     }
-  }
-
-  async function newDraughtGame() {
-    const result = await request('/api/games/draughts/new', { method: 'POST' })
-    setDraughtGameId(result.game_id)
-    setDraughtBoard(result.board)
-    setDraughtTurn(result.turn)
-    setDraughtSelected(null)
   }
 
   async function draughtSquare(row: number, col: number) {
-    if (!draughtGameId) return
+    if (gameMoveLockRef.current) return
+    if (!draughtGameId || draughtFinished) return
     if (!draughtSelected) {
-      if (draughtBoard[row]?.[col] > 0) setDraughtSelected([row, col])
+      if (
+        draughtBoard[row]?.[col] > 0
+        && draughtLegalMoves.some((move) => move.from[0] === row && move.from[1] === col)
+      ) setDraughtSelected([row, col])
       return
     }
     try {
+      const selectedMoves = draughtLegalMoves.filter(
+        (move) => move.from[0] === draughtSelected[0] && move.from[1] === draughtSelected[1],
+      )
+      if (!selectedMoves.some((move) => move.to[0] === row && move.to[1] === col)) {
+        if (draughtBoard[row]?.[col] > 0) setDraughtSelected([row, col])
+        else setDraughtSelected(null)
+        return
+      }
+      gameMoveLockRef.current = true
       const result = await request(
         `/api/games/draughts/${draughtGameId}/move?from_row=${draughtSelected[0]}&from_col=${draughtSelected[1]}&to_row=${row}&to_col=${col}`,
         { method: 'POST' },
       )
+      if (!result.continuation && result.last_move?.captured?.length) {
+        await animateCapturedPieces('draughts', result.last_move.captured)
+      }
       setDraughtBoard(result.board)
       setDraughtTurn(result.turn)
+      setDraughtHistory(result.history)
+      setDraughtLegalMoves(result.legal_moves)
+      setDraughtLastMove(result.last_move || null)
       setDraughtSelected(null)
-      if (!result.continuation) {
-        const ai = await request(`/api/games/draughts/${draughtGameId}/ai?difficulty=${difficulty}`, { method: 'POST' })
+      setDraughtFinished(result.game_over)
+      setDraughtStatus(result.game_over ? gameResultLabel(result.result) : result.continuation ? 'Continuez la prise' : 'A.T.L.A.S. réfléchit')
+      setGameOutcome(result.result)
+      setGameFinishedAt(result.finished_at || null)
+      await animateGameMove(
+        'draughts',
+        `${draughtSelected[0]},${draughtSelected[1]}`,
+        `${row},${col}`,
+        { capture: Boolean(result.last_move?.capture_count), promotion: Boolean(result.last_move?.promotion) },
+      )
+      if (!result.continuation && (result.last_move?.capture_count || result.last_move?.promotion || result.game_over)) {
+        await addGameCommentary('draughts', draughtGameId, 'Prise ou promotion du joueur')
+      }
+      if (!result.continuation && !result.game_over) {
+        const ai = await request(`/api/games/draughts/${draughtGameId}/ai`, { method: 'POST' })
+        if (ai.last_move?.captured?.length) {
+          await animateCapturedPieces('draughts', ai.last_move.captured)
+        }
         setDraughtBoard(ai.board)
         setDraughtTurn(ai.turn)
+        setDraughtHistory(ai.history)
+        setDraughtLegalMoves(ai.legal_moves)
+        setDraughtLastMove(ai.last_move || null)
+        setDraughtFinished(ai.game_over)
+        setDraughtStatus(ai.game_over ? gameResultLabel(ai.result) : 'À vous de jouer')
+        setGameOutcome(ai.result)
+        setGameFinishedAt(ai.finished_at || null)
+        if (ai.last_move) {
+          const actions = ai.last_move.actions as Array<{ from: number[]; to: number[] }> | undefined
+          const path = actions?.length
+            ? [actions[0].from, ...actions.map((action) => action.to)].map((point) => point.join(','))
+            : undefined
+          await animateGameMove(
+            'draughts',
+            `${ai.last_move.from[0]},${ai.last_move.from[1]}`,
+            `${ai.last_move.to[0]},${ai.last_move.to[1]}`,
+            {
+              capture: Boolean(ai.last_move.capture_count),
+              promotion: Boolean(ai.last_move.promotion),
+              path,
+            },
+          )
+        }
+        if (ai.last_move?.capture_count || ai.last_move?.promotion || ai.game_over) {
+          await addGameCommentary('draughts', draughtGameId, 'Prise ou promotion d’A.T.L.A.S.')
+        }
       }
+      await loadSavedGames()
     } catch (error) {
-      setChessStatus((error as Error).message)
+      setDraughtStatus((error as Error).message)
+    } finally {
+      gameMoveLockRef.current = false
     }
   }
 
-  const navItems = ['Accueil', 'Conversations', 'Intelligence', 'Stratégie', 'Jeux', 'Mémoire', 'Voix', 'Récupération', 'Environnement', 'Sentinel & Aegis', 'Cyber', 'World Scout', 'Centre de contrôle', 'Paramètres']
+  async function playConnectFourColumn(column: number) {
+    if (gameMoveLockRef.current) return
+    if (!connectFourGameId || connectFourFinished || connectFourTurn !== 'white') return
+    gameMoveLockRef.current = true
+    try {
+      const player = await request(`/api/games/connect4/${connectFourGameId}/move?column=${column}`, { method: 'POST' })
+      setConnectFourBoard(player.board)
+      setConnectFourTurn(player.turn)
+      setConnectFourLegalMoves(player.legal_moves)
+      setConnectFourHistory(player.history)
+      setConnectFourLastMove(player.last_move)
+      setConnectFourFinished(player.game_over)
+      setConnectFourStatus(player.game_over ? gameResultLabel(player.result) : 'A.T.L.A.S. réfléchit')
+      setGameOutcome(player.result)
+      setGameFinishedAt(player.finished_at || null)
+      if (player.last_move) {
+        await animateGameMove('connect4', `0,${column}`, `${player.last_move.row},${player.last_move.column}`, { drop: true })
+      }
+      if (player.game_over) {
+        await addGameCommentary('connect4', connectFourGameId, 'La partie vient de se terminer.')
+      } else {
+        const ai = await request(`/api/games/connect4/${connectFourGameId}/ai`, { method: 'POST' })
+        setConnectFourBoard(ai.board)
+        setConnectFourTurn(ai.turn)
+        setConnectFourLegalMoves(ai.legal_moves)
+        setConnectFourHistory(ai.history)
+        setConnectFourLastMove(ai.last_move)
+        setConnectFourFinished(ai.game_over)
+        setConnectFourStatus(ai.game_over ? gameResultLabel(ai.result) : 'À vous de jouer')
+        setGameOutcome(ai.result)
+        setGameFinishedAt(ai.finished_at || null)
+        if (ai.last_move) {
+          await animateGameMove('connect4', `0,${ai.last_move.column}`, `${ai.last_move.row},${ai.last_move.column}`, { drop: true })
+        }
+        if (ai.game_over) await addGameCommentary('connect4', connectFourGameId, 'La partie vient de se terminer.')
+      }
+      await loadSavedGames()
+    } catch (error) {
+      setConnectFourStatus((error as Error).message)
+    } finally {
+      gameMoveLockRef.current = false
+    }
+  }
+
+  async function playTicTacToeCell(row: number, column: number) {
+    if (gameMoveLockRef.current) return
+    if (!ticTacToeGameId || ticTacToeFinished || ticTacToeTurn !== 'white') return
+    gameMoveLockRef.current = true
+    try {
+      const player = await request(`/api/games/tic_tac_toe/${ticTacToeGameId}/move?row=${row}&column=${column}`, { method: 'POST' })
+      setTicTacToeBoard(player.board)
+      setTicTacToeTurn(player.turn)
+      setTicTacToeLegalMoves(player.legal_moves)
+      setTicTacToeHistory(player.history)
+      setTicTacToeLastMove(player.last_move)
+      setTicTacToeFinished(player.game_over)
+      setTicTacToeStatus(player.game_over ? gameResultLabel(player.result) : 'A.T.L.A.S. réfléchit')
+      setGameOutcome(player.result)
+      setGameFinishedAt(player.finished_at || null)
+      if (player.last_move) {
+        await animateGameMove('tic_tac_toe', `${row},${column}`, `${row},${column}`)
+      }
+      if (player.game_over) {
+        await addGameCommentary('tic_tac_toe', ticTacToeGameId, 'La partie vient de se terminer.')
+      } else {
+        const ai = await request(`/api/games/tic_tac_toe/${ticTacToeGameId}/ai`, { method: 'POST' })
+        setTicTacToeBoard(ai.board)
+        setTicTacToeTurn(ai.turn)
+        setTicTacToeLegalMoves(ai.legal_moves)
+        setTicTacToeHistory(ai.history)
+        setTicTacToeLastMove(ai.last_move)
+        setTicTacToeFinished(ai.game_over)
+        setTicTacToeStatus(ai.game_over ? gameResultLabel(ai.result) : 'À vous de jouer')
+        setGameOutcome(ai.result)
+        setGameFinishedAt(ai.finished_at || null)
+        if (ai.last_move) {
+          await animateGameMove('tic_tac_toe', `${ai.last_move.row},${ai.last_move.column}`, `${ai.last_move.row},${ai.last_move.column}`)
+        }
+        if (ai.game_over) await addGameCommentary('tic_tac_toe', ticTacToeGameId, 'La partie vient de se terminer.')
+      }
+      await loadSavedGames()
+    } catch (error) {
+      setTicTacToeStatus((error as Error).message)
+    } finally {
+      gameMoveLockRef.current = false
+    }
+  }
+
+  async function undoCurrentGame() {
+    if (gameMoveLockRef.current) return
+    const gameType = gameTab
+    const gameId = gameType === 'chess' ? chessGameId
+      : gameType === 'draughts' ? draughtGameId
+      : gameType === 'connect4' ? connectFourGameId
+      : ticTacToeGameId
+    if (!gameId) return
+    gameMoveLockRef.current = true
+    try {
+      const state = await request(`/api/games/${gameType}/${gameId}/undo`, { method: 'POST' })
+      setGameOutcome(state.result)
+      setGameFinishedAt(state.finished_at || null)
+      if (gameType === 'chess') {
+        chess.load(state.fen)
+        setChessFen(state.fen)
+        setChessHistory(state.history)
+        setChessLegalMoves(state.legal_moves)
+        setChessLastMove(state.last_move?.uci || null)
+        setSelectedSquare(null)
+        setChessFinished(state.game_over)
+        setChessStatus('À vous de jouer')
+      } else if (gameType === 'draughts') {
+        setDraughtBoard(state.board)
+        setDraughtTurn(state.turn)
+        setDraughtHistory(state.history)
+        setDraughtLegalMoves(state.legal_moves)
+        setDraughtLastMove(state.last_move || null)
+        setDraughtSelected(null)
+        setDraughtFinished(state.game_over)
+        setDraughtStatus('À vous de jouer')
+      } else if (gameType === 'connect4') {
+        setConnectFourBoard(state.board)
+        setConnectFourTurn(state.turn)
+        setConnectFourLegalMoves(state.legal_moves)
+        setConnectFourHistory(state.history)
+        setConnectFourLastMove(state.last_move || null)
+        setConnectFourFinished(state.game_over)
+        setConnectFourStatus('À vous de jouer')
+      } else {
+        setTicTacToeBoard(state.board)
+        setTicTacToeTurn(state.turn)
+        setTicTacToeLegalMoves(state.legal_moves)
+        setTicTacToeHistory(state.history)
+        setTicTacToeLastMove(state.last_move || null)
+        setTicTacToeFinished(state.game_over)
+        setTicTacToeStatus('À vous de jouer')
+      }
+    } catch (error) {
+      setBackendError(`Tour non annulé: ${(error as Error).message}`)
+    } finally {
+      gameMoveLockRef.current = false
+    }
+  }
+
+  async function abandonCurrentGame() {
+    const gameId = gameTab === 'chess' ? chessGameId
+      : gameTab === 'draughts' ? draughtGameId
+      : gameTab === 'connect4' ? connectFourGameId
+      : ticTacToeGameId
+    if (!gameId) return
+    const gameType = gameTab
+    const result = await request(`/api/games/${gameType}/${gameId}/abandon`, { method: 'POST' })
+    setGameOutcome(result.result)
+    setGameFinishedAt(result.finished_at || null)
+    if (gameType === 'chess') {
+      setChessStatus(gameResultLabel(result.result))
+      setChessLegalMoves(result.legal_moves)
+      setChessFinished(result.game_over)
+    } else if (gameType === 'draughts') {
+      setDraughtStatus(gameResultLabel(result.result))
+      setDraughtLegalMoves(result.legal_moves)
+      setDraughtFinished(result.game_over)
+    } else if (gameType === 'connect4') {
+      setConnectFourStatus(gameResultLabel(result.result))
+      setConnectFourLegalMoves(result.legal_moves)
+      setConnectFourFinished(result.game_over)
+    } else {
+      setTicTacToeStatus(gameResultLabel(result.result))
+      setTicTacToeLegalMoves(result.legal_moves)
+      setTicTacToeFinished(result.game_over)
+    }
+    await loadSavedGames()
+  }
+
+  const navItems = ['Accueil', 'Conversations', 'Organisation', 'Intelligence', 'Stratégie', 'Jeux', 'Mémoire', 'Voix', 'Récupération', 'Environnement', 'A.T.L.A.S. MUSIC', 'A.T.L.A.S. TRANSLATE', 'A.T.L.A.S. DESKTOP', 'Sentinel & Aegis', 'Cyber', 'World Scout', 'Centre de contrôle', 'Paramètres']
   const visualState: AtlasVisualState =
     status?.emergency_stop ? 'emergency'
       : backendError || voiceStatus === 'erreur' ? 'error'
@@ -1397,17 +2573,98 @@ function App() {
       : voiceStatus === 'parole' ? 'speaking'
       : loading || voiceStatus === 'réflexion' ? 'reasoning'
       : 'idle'
+  const activeGameProfile = progressForGame(gameTab)
+  const activeGameFinished = gameTab === 'chess' ? chessFinished
+    : gameTab === 'draughts' ? draughtFinished
+    : gameTab === 'connect4' ? connectFourFinished
+    : ticTacToeFinished
+  const activeGameDuration = gameCreatedAt && gameFinishedAt
+    ? Math.max(0, new Date(gameFinishedAt).getTime() - new Date(gameCreatedAt).getTime())
+    : 0
+  const durationMinutes = Math.floor(activeGameDuration / 60000)
+  const durationSeconds = Math.floor((activeGameDuration % 60000) / 1000)
+  const outcomeMessages: Record<string, string[]> = {
+    white_win: [
+      'Belle partie. Votre victoire est méritée.',
+      'Bien joué. Cette fois, le tableau vous appartient.',
+      'Vous avez trouvé le bon plan. Belle victoire.',
+    ],
+    draw: [
+      'Une partie équilibrée. Nous remettons cela ?',
+      'Aucun de nous n’a cédé. Jolie bataille.',
+      'On se partage la manche; la revanche est tentante.',
+    ],
+    abandoned: [
+      'Partie terminée. Vous pourrez reprendre quand vous le souhaitez.',
+      'Nous gardons cette position pour une prochaine fois.',
+    ],
+    black_win: [
+      'Cette fois, A.T.L.A.S. prend la manche. Une revanche ?',
+      'Jolie bataille. J’ai trouvé une ouverture à exploiter.',
+      'La partie m’échappe moins que prévu; à vous la revanche.',
+    ],
+  }
+  const outcomeVariants = outcomeMessages[gameOutcome] || outcomeMessages.black_win
+  const outcomeSeed = [...(gameCreatedAt || '')].reduce((sum, character) => sum + character.charCodeAt(0), 0)
+  const activeGameResultMessage = outcomeVariants[outcomeSeed % outcomeVariants.length]
+
+  const activeTheme = themePreference === 'system'
+    ? (systemThemeIsLight ? 'light' : 'dark')
+    : themePreference
+  const themeToggleLabel = activeTheme === 'dark'
+    ? 'Thème sombre actif. Basculer vers le thème clair.'
+    : 'Thème clair actif. Basculer vers le thème sombre.'
+
+  useLayoutEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: light)')
+    const applyTheme = () => {
+      setSystemThemeIsLight(media.matches)
+      const theme = themePreference === 'system'
+        ? (media.matches ? 'light' : 'dark')
+        : themePreference
+      document.documentElement.dataset.theme = theme
+      document.documentElement.style.colorScheme = theme
+    }
+    applyTheme()
+    media.addEventListener('change', applyTheme)
+    return () => media.removeEventListener('change', applyTheme)
+  }, [themePreference])
+
+  function changeThemePreference(preference: ThemePreference) {
+    localStorage.setItem('atlas.theme', preference)
+    setThemePreference(preference)
+  }
+
+  function toggleTheme() {
+    changeThemePreference(activeTheme === 'dark' ? 'light' : 'dark')
+  }
 
   if (authLoading || !authStatus?.authenticated) {
     return (
       <main className="auth-shell">
-        <section className="auth-card">
-          <div className="brand-core">A</div>
+        <button
+          type="button"
+          className="auth-theme-toggle"
+          aria-label={themeToggleLabel}
+          title={themeToggleLabel}
+          onClick={toggleTheme}
+        >
+          {activeTheme === 'dark' ? <Moon size={18} aria-hidden="true" /> : <Sun size={18} aria-hidden="true" />}
+        </button>
+        <section className={`auth-card ${authError ? 'auth-card-error-state' : ''}`} aria-busy={authLoading || authSubmitting}>
+          <div className={`auth-presence ${authLoading ? 'is-connecting' : ''}`} aria-hidden="true">
+            <div className="auth-presence-rings"><i /><i /><i /></div>
+            <div className="auth-presence-core">A</div>
+          </div>
+          <strong className="auth-brand-name">A.T.L.A.S.</strong>
           <span>A.T.L.A.S. · ACCÈS LOCAL</span>
           {!authLoading && !authStatus ? (
             <>
               <h1>Backend inaccessible</h1>
               <p>Vérifiez que le backend local est démarré puis réessayez.</p>
+              <button type="button" className="auth-retry" onClick={() => { void retryAuthSession() }}>
+                RÉESSAYER LA CONNEXION
+              </button>
             </>
           ) : !authLoading && authStatus && !authStatus.configured ? (
             <>
@@ -1416,21 +2673,41 @@ function App() {
               <code>cd backend; python -m app.auth</code>
             </>
           ) : authLoading ? (
-            <h1>Vérification de la session…</h1>
+            <>
+              <h1>Vérification de la session…</h1>
+              <p>Connexion sécurisée au backend local.</p>
+              <div className="auth-activity" role="status">
+                <span className="auth-activity-indicator" aria-hidden="true" />
+                Vérification en cours
+              </div>
+            </>
           ) : (
             <>
               <h1>Connexion propriétaire</h1>
               <form onSubmit={login}>
-                <input
-                  type="password"
-                  autoComplete="current-password"
-                  value={authPassword}
-                  onChange={(event) => setAuthPassword(event.target.value)}
-                  placeholder="Mot de passe"
-                  aria-label="Mot de passe propriétaire"
-                  required
-                />
-                <button type="submit">SE CONNECTER</button>
+                <div className="auth-password-field">
+                  <input
+                    type={showAuthPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={authPassword}
+                    onChange={(event) => setAuthPassword(event.target.value)}
+                    placeholder="Mot de passe"
+                    aria-label="Mot de passe propriétaire"
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="auth-password-toggle"
+                    aria-label={showAuthPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                    aria-pressed={showAuthPassword}
+                    onClick={() => setShowAuthPassword((visible) => !visible)}
+                  >
+                    {showAuthPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                  </button>
+                </div>
+                <button type="submit" disabled={authSubmitting} aria-busy={authSubmitting}>
+                  {authSubmitting ? 'VÉRIFICATION…' : 'SE CONNECTER'}
+                </button>
               </form>
             </>
           )}
@@ -1441,62 +2718,123 @@ function App() {
   }
 
   return (
-    <main className="atlas-shell">
-      {sidebarOpen && <button className="backdrop" aria-label="Fermer" onClick={() => setSidebarOpen(false)} />}
+    <main className={`atlas-shell ${authTransition ? 'auth-entry-active' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+      {authTransition && (
+        <div className="auth-success-overlay" role="status" aria-live="polite">
+          <div className="auth-presence auth-presence-success" aria-hidden="true">
+            <div className="auth-presence-rings"><i /><i /><i /></div>
+            <div className="auth-presence-core">A</div>
+          </div>
+          <strong>A.T.L.A.S.</strong>
+          <span>Accès propriétaire confirmé</span>
+        </div>
+      )}
+      {sidebarOpen && <button className="backdrop" aria-label="Fermer le menu" title="Fermer le menu" onClick={() => setSidebarOpen(false)} />}
       <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
-        <div className="brand"><div className="brand-core">A</div><div><strong>ATLAS</strong><span>SYSTÈME PERSONNEL</span></div></div>
+        <div className="brand">
+          <IconButton
+            className="brand-menu-button"
+            label="Masquer la barre latérale"
+            icon={<Menu />}
+            onClick={toggleSidebar}
+          />
+          <div className="brand-copy"><strong>ATLAS</strong><span>SYSTÈME PERSONNEL</span></div>
+        </div>
+        {sidebarOpen && <IconButton className="sidebar-close" label="Fermer le menu" icon={<X />} onClick={() => setSidebarOpen(false)} />}
         <nav>
           {navItems.map((item) => (
             <button
               key={item}
               className={page === item ? 'active' : ''}
+              aria-label={moduleLabels[item] || item}
+              title={moduleLabels[item] || item}
               onClick={() => {
                 if (item === 'Cyber' || item === 'World Scout' || item === 'Sentinel & Aegis') setPage(item)
                 else setPage(item)
+                if (item === 'A.T.L.A.S. DESKTOP') {
+                  void desktopModuleRef.current?.activate()
+                }
                 setSidebarOpen(false)
               }}
             >
-              <span className="nav-index">{String(navItems.indexOf(item) + 1).padStart(2, '0')}</span>{moduleLabels[item] || item}
+              <span className="nav-icon" aria-hidden="true">{navIcons[item]}</span>
+              <span>{moduleLabels[item] || item}</span>
             </button>
           ))}
         </nav>
         <div className="sidebar-status">
           <span className={backendError ? 'offline' : ''} />
-          {backendError ? 'BACKEND INACCESSIBLE' : 'BACKEND OPÉRATIONNEL'}
+          <span className="sidebar-status-label">
+            {backendError ? 'BACKEND INACCESSIBLE' : 'BACKEND OPÉRATIONNEL'}
+          </span>
         </div>
       </aside>
 
       <section className="workspace">
         <header className="topbar">
-          <button className="menu-button" onClick={() => setSidebarOpen(true)}>☰</button>
+          <IconButton
+            className="menu-button"
+            label={sidebarCollapsed ? 'Afficher la barre latérale' : 'Ouvrir le menu'}
+            icon={<Menu />}
+            onClick={toggleSidebar}
+          />
           <div className="system-state">
             <span className={`state-dot ${loading || voiceStatus === 'parole' || voiceStatus === 'synthèse' ? 'processing' : ''}`} />
             {voiceStatus === 'écoute' ? 'ÉCOUTE' : voiceStatus === 'transcription' ? 'TRANSCRIPTION' : voiceStatus === 'synthèse' ? 'SYNTHÈSE' : voiceStatus === 'connexion' ? 'CONNEXION VOCALE' : voiceStatus === 'parole' ? 'PAROLE' : voiceStatus === 'réflexion' || loading ? 'TRAITEMENT' : voiceStatus === 'erreur' ? 'ERREUR VOCALE' : status?.emergency_stop ? 'ARRÊT D’URGENCE' : 'INACTIF'}
           </div>
           <button
-            className="emergency-button"
-            onClick={emergencyInterrupt}
+            className={`emergency-button ${status?.emergency_stop ? 'is-active' : ''}`}
+            data-state={status ? status.emergency_stop ? 'active' : 'normal' : 'checking'}
+            onClick={() => {
+              if (window.confirm('Activer l’arrêt d’urgence SENTINEL ? La voix et les interactions seront interrompues, puis le verrouillage sera demandé au backend.')) {
+                void emergencyInterrupt()
+              }
+            }}
             disabled={status?.emergency_stop}
-            aria-label="Arrêt d’urgence: interrompre voix et interaction"
-            title="Interrompre immédiatement voix et interactions"
+            aria-label={status?.emergency_stop
+              ? 'SENTINEL: arrêt d’urgence activé'
+              : 'Activer l’arrêt d’urgence SENTINEL; interrompre voix et interaction'}
+            aria-pressed={Boolean(status?.emergency_stop)}
+            title={status?.emergency_stop
+              ? 'Arrêt d’urgence SENTINEL activé'
+              : 'Arrêt d’urgence SENTINEL — interrompre la voix et l’interaction'}
           >
-            {status?.emergency_stop ? 'ARRÊT ACTIF' : 'ARRÊT D’URGENCE'}
+            {status?.emergency_stop
+              ? <ShieldOff size={21} strokeWidth={2} aria-hidden="true" />
+              : <ShieldAlert size={21} strokeWidth={2} aria-hidden="true" />}
           </button>
-          <button className="top-settings" onClick={() => { void logout() }}>DÉCONNEXION</button>
-          <button className="top-settings" onClick={() => setPage('Paramètres')}>PARAMÈTRES</button>
+          <IconButton
+            className="top-icon-button theme-toggle"
+            label={themeToggleLabel}
+            icon={activeTheme === 'dark' ? <Moon /> : <Sun />}
+            onClick={toggleTheme}
+          />
+          <IconButton className="top-icon-button" label="Déconnexion" icon={<LogOut />} onClick={() => { void logout() }} />
+          <IconButton className="top-icon-button" label="Paramètres" icon={<Settings />} onClick={() => setPage('Paramètres')} />
         </header>
 
         {backendError && <div className="error-banner">{backendError}</div>}
 
+        <MusicModule ref={musicModuleRef} active={page === 'A.T.L.A.S. MUSIC'} />
+        <TranslateModule
+          ref={translateModuleRef}
+          active={page === 'A.T.L.A.S. TRANSLATE'}
+        />
+        <DesktopModule ref={desktopModuleRef} active={page === 'A.T.L.A.S. DESKTOP'} />
+
         {(page === 'Accueil' || page === 'Conversations') && (
-          <div className="chat-view">
+          <div className={`chat-view ${page === 'Accueil' ? 'home-chat-view' : ''}`}>
             {page === 'Conversations' && (
               <aside className="conversation-pane">
-                <button className="new-conversation" onClick={createConversation}>+ Nouvelle conversation</button>
+                <IconButton className="new-conversation" label="Nouvelle conversation" icon={<SquarePen />} onClick={createConversation} />
                 {conversations.map((conversation) => (
                   <div key={conversation.id} className={`conversation-row ${conversationId === conversation.id ? 'active' : ''}`}>
                     <button onClick={() => openConversation(conversation.id)}>{conversation.title}</button>
-                    <button className="row-delete" aria-label="Supprimer" onClick={() => deleteConversation(conversation.id)}>×</button>
+                    <IconButton className="row-delete destructive-icon-button" label={`Supprimer la conversation ${conversation.title}`} icon={<Trash2 />} onClick={() => {
+                      if (window.confirm(`Supprimer définitivement la conversation « ${conversation.title} » ?`)) {
+                        void deleteConversation(conversation.id)
+                      }
+                    }} />
                   </div>
                 ))}
                 {conversations.length === 0 && <p className="empty-copy">Aucune conversation enregistrée.</p>}
@@ -1516,21 +2854,21 @@ function App() {
                   <h1>A.T.L.A.S.</h1>
                 </div>
               ) : (
-                <div className="messages">
+                <div className="messages" ref={messagesContainerRef} onScroll={handleMessagesScroll}>
                   {messages.map((message) => (
                     <article className={`message ${message.role}`} key={message.id}>
-                      <div className="message-label">{message.role === 'assistant' ? 'ATLAS' : 'UTILISATEUR'}</div>
-                      <p>{message.content}</p>
+                      <div className="message-label">{message.role === 'assistant' ? 'A.T.L.A.S.' : 'UTILISATEUR'}</div>
+                      <p>{formatMessageContent(messageContentForDisplay(message))}</p>
                     </article>
                   ))}
                   {loading && <div className="processing-line">Traitement en cours</div>}
-                  <div ref={bottomRef} />
                 </div>
               )}
-              <form className={`composer ${councilMode ? 'council-composer' : ''}`} onSubmit={sendMessage}>
-                <button type="button" className="new-chat-button" aria-label="Nouvelle conversation" title="Nouvelle conversation" onClick={createConversation}>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-                </button>
+              {messages.length > 0 && !isAtLatestMessage && (
+                <IconButton className="jump-to-latest" label="Revenir aux derniers messages" icon={<ArrowDown />} onClick={jumpToLatestMessage} />
+              )}
+              <form className="composer" onSubmit={sendMessage}>
+                <IconButton className="new-chat-button" label="Nouvelle conversation" icon={<SquarePen />} onClick={createConversation} />
                 <input
                   ref={imageInputRef}
                   className="image-input"
@@ -1549,16 +2887,15 @@ function App() {
                     setSelectedImage(file)
                   }}
                 />
-                <button
+                <IconButton
                   type="button"
                   className="attachment-button"
-                  aria-label="Joindre une image"
+                  label="Joindre une image"
                   title="Joindre une image ou une capture d’écran (JPEG, PNG, WebP; 6 Mio maximum)"
+                  icon={<Paperclip />}
                   disabled={loading}
                   onClick={() => imageInputRef.current?.click()}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 12.5 6.7-6.7a3 3 0 0 1 4.2 4.2l-8.5 8.5a5 5 0 0 1-7.1-7.1l8.5-8.5" /></svg>
-                </button>
+                />
                 <textarea
                   value={input}
                   onChange={(event) => {
@@ -1574,64 +2911,40 @@ function App() {
                   placeholder={selectedImage ? 'Posez une question sur l’image...' : 'Saisir une commande...'}
                   rows={1}
                 />
-                <button
-                  type="button"
-                  className={`council-toggle ${councilMode ? 'active' : ''}`}
-                  aria-pressed={councilMode}
-                  title="Activer ou désactiver l’analyse approfondie d’A.T.L.A.S."
-                  onClick={() => setCouncilMode((current) => !current)}
-                >
-                  APPROF.
-                </button>
-                {councilMode && (
-                  <button
-                    type="button"
-                    className={`council-toggle knowledge-toggle ${knowledgeEnabled ? 'active' : ''}`}
-                    aria-pressed={knowledgeEnabled}
-                    title="Autoriser l’envoi de cette requête aux sources externes sélectionnées"
-                    onClick={() => {
-                      const next = !knowledgeEnabled
-                      localStorage.setItem('atlas.knowledge.enabled', String(next))
-                      setKnowledgeEnabled(next)
-                    }}
-                  >
-                    SOURCES {knowledgeEnabled ? 'ON' : 'OFF'}
-                  </button>
-                )}
-                <button type="button" className="microphone-button" disabled={!voiceEnabled} aria-label={loading ? 'Annuler l’interaction' : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} onClick={loading ? () => { void cancelInteraction() } : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? stopListening : startListening}>
-                  {loading || voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8" /></svg>}
-                </button>
-                <button className="send-button" type="submit" aria-label="Envoyer" disabled={(!input.trim() && !selectedImage) || loading}>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13m-6-6 6 6-6 6" /></svg>
-                </button>
+                <IconButton type="button" className="microphone-button" disabled={!voiceEnabled} label={loading ? 'Annuler l’interaction' : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} icon={loading || voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare /> : <Mic />} onClick={loading ? () => { void cancelInteraction() } : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? stopListening : startListening} />
+                <IconButton className="send-button" type="submit" label="Envoyer" icon={<Send />} disabled={(!input.trim() && !selectedImage) || loading} />
               </form>
               {selectedImage && (
                 <div className="image-attachment-notice">
                   <span>{selectedImage.name} · {(selectedImage.size / 1024).toFixed(0)} Ko</span>
                   <span>
-                    L’image sera envoyée à Gemini pour analyse; la question et l’observation textuelle iront ensuite au fournisseur du chat ou au mode d’analyse approfondie d’A.T.L.A.S. Le fichier original n’est pas conservé durablement.
+                    L’image sera analysée pour produire une observation textuelle. Le fichier original n’est pas conservé durablement.
                   </span>
-                  <button
+                  <IconButton
                     type="button"
-                    aria-label="Retirer l’image jointe"
+                    label="Retirer l’image jointe"
+                    icon={<X />}
                     disabled={loading}
                     onClick={() => {
                       setSelectedImage(null)
                       if (imageInputRef.current) imageInputRef.current.value = ''
                     }}
-                  >
-                    Retirer
-                  </button>
+                  />
                 </div>
               )}
             </div>
           </div>
         )}
 
+        {page === 'Organisation' && <PlannerPanel />}
+
         {page === 'Mémoire' && (
           <div className="page-view">
             <header><span>GRIOT · MÉMOIRE</span><h1>SOUVENIRS PERSISTANTS</h1></header>
-            <input className="memory-search" value={memorySearch} onChange={(event) => searchMemory(event.target.value)} placeholder="Rechercher dans les souvenirs..." />
+            <label className="memory-search-field">
+              <Search size={17} aria-hidden="true" />
+              <input className="memory-search" value={memorySearch} onChange={(event) => searchMemory(event.target.value)} placeholder="Rechercher dans les souvenirs..." />
+            </label>
             <section className="griot-section">
               <h2>Mémoires G.R.I.O.T.</h2>
               <p className="memory-notice">Enregistrement explicite uniquement. Le stockage des informations marquées sensibles est bloqué car aucun chiffrement au repos n’est configuré.</p>
@@ -1661,8 +2974,12 @@ function App() {
                 {griotMemories.map((item) => (
                   <article key={item.id}>
                     <div className="griot-card-actions">
-                      <button onClick={() => editGriotMemory(item)}>Corriger</button>
-                      <button aria-label="Supprimer cette mémoire" onClick={() => deleteGriotMemory(item.id)}>×</button>
+                      <IconButton label={`Modifier ${item.key}`} icon={<Pencil />} onClick={() => editGriotMemory(item)} />
+                      <IconButton className="destructive-icon-button" label={`Supprimer la mémoire ${item.key}`} icon={<Trash2 />} onClick={() => {
+                        if (window.confirm(`Supprimer définitivement la mémoire « ${item.key} » ?`)) {
+                          void deleteGriotMemory(item.id)
+                        }
+                      }} />
                     </div>
                     <span className="griot-category">{item.category.replace('_', ' ')}</span>
                     <h2>{item.key}</h2>
@@ -1691,7 +3008,11 @@ function App() {
               </form>
               <div className="memory-grid">
                 {memory.map((item) => (
-                  <article key={item.id}><button aria-label="Supprimer" onClick={() => deleteMemory(item.id)}>×</button><h2>{item.key}</h2><p>{item.value}</p></article>
+                  <article key={item.id}><IconButton className="destructive-icon-button" label={`Supprimer la mémoire ${item.key}`} icon={<Trash2 />} onClick={() => {
+                    if (window.confirm(`Supprimer définitivement la mémoire « ${item.key} » ?`)) {
+                      void deleteMemory(item.id)
+                    }
+                  }} /><h2>{item.key}</h2><p>{item.value}</p></article>
                 ))}
                 {memory.length === 0 && <p className="empty-copy">Aucune ancienne information enregistrée.</p>}
               </div>
@@ -1725,78 +3046,273 @@ function App() {
           <div className="page-view games-page">
             <header><span>ATLAS GAMES</span><h1>ESPACE DE JEU</h1></header>
             <div className="game-tabs">
-              <button className={gameTab === 'chess' ? 'active' : ''} onClick={() => setGameTab('chess')}>ÉCHECS</button>
-              <button className={gameTab === 'draughts' ? 'active' : ''} onClick={() => setGameTab('draughts')}>DAMES 10×10</button>
-              <button className={gameTab === 'unavailable' ? 'active' : ''} onClick={() => setGameTab('unavailable')}>AUTRES JEUX</button>
+              {(['chess', 'draughts', 'connect4', 'tic_tac_toe'] as GameType[]).map((type) => {
+                const profile = progressForGame(type)
+                return (
+                  <button
+                    key={type}
+                    className={gameTab === type ? 'active' : ''}
+                    aria-pressed={gameTab === type}
+                    onClick={() => { void selectGame(type) }}
+                  >
+                    <strong>{gameLabels[type]}</strong>
+                    <span>{profile?.games_played || 0} parties jouées</span>
+                  </button>
+                )
+              })}
             </div>
-            {gameTab === 'chess' && (
-              <div className="game-layout">
-                <div className="chess-board" aria-label="Plateau d'échecs">
+            <p className="game-onboarding">Choisissez un jeu et lancez la partie. A.T.L.A.S. commence au niveau débutant et ajuste progressivement son jeu.</p>
+            <details className="game-preferences">
+              <summary>Options et progression de {gameLabels[gameTab]}</summary>
+              <div className="game-preference-mode">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={activeGameProfile?.animations ?? true}
+                    onChange={(event) => void updateGamePreference(gameTab, { animations: event.target.checked })}
+                  />
+                  Animations
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={activeGameProfile?.commentary ?? true}
+                    onChange={(event) => void updateGamePreference(gameTab, { commentary: event.target.checked })}
+                  />
+                  Commentaires contextuels
+                </label>
+                <button type="button" onClick={() => void resetGameProgress(gameTab)}>Réinitialiser la progression</button>
+              </div>
+              <div className="game-statistics">
+                <span><strong>{activeGameProfile?.level_name || 'Débutant'}</strong>Niveau A.T.L.A.S.</span>
+                <span><strong>{activeGameProfile?.rating ?? 800}</strong>Indice estimé</span>
+                <span><strong>{activeGameProfile?.wins ?? 0} / {activeGameProfile?.draws ?? 0} / {activeGameProfile?.losses ?? 0}</strong>Victoires / nulles / défaites</span>
+                <span><strong>{Math.round((activeGameProfile?.avg_decision_quality ?? 0.5) * 100)} %</strong>Qualité des décisions</span>
+                <span><strong>{activeGameProfile?.tactical_errors ?? 0}</strong>Erreurs tactiques repérées</span>
+                <span><strong>{activeGameProfile?.missed_opportunities ?? 0}</strong>Occasions manquées</span>
+              </div>
+              <p>Progression indépendante pour chaque jeu. Le moteur valide les coups et les résultats; les commentaires n’influencent jamais les règles.</p>
+            </details>
+            <details className="saved-games">
+              <summary>Historique des parties</summary>
+              {savedGames.length === 0
+                ? <p>Aucune partie enregistrée.</p>
+                : savedGames.map((game) => (
+                  <button key={game.id} onClick={() => { void resumeSavedGame(game.id) }}>
+                    {(game.game_type === 'draughts_10x10' ? gameLabels.draughts
+                      : game.game_type === 'connect4' ? gameLabels.connect4
+                      : game.game_type === 'tic_tac_toe' ? gameLabels.tic_tac_toe
+                      : gameLabels.chess)}
+                    {' · '}{gameResultLabel(game.result)} · Niveau {game.difficulty} · {new Date(game.created_at).toLocaleDateString()}
+                  </button>
+                ))}
+            </details>
+            <div className={`game-stage ${activeGameProfile?.animations === false ? 'no-animations' : ''}`}>
+              {activeGameFinished && (
+                <section className={`game-result-card ${gameOutcome === 'white_win' ? 'victory' : gameOutcome === 'draw' ? 'draw' : 'defeat'}`} aria-live="polite">
+                  <div>
+                    <span className="game-result-eyebrow">{gameOutcome === 'white_win' ? 'VICTOIRE' : gameOutcome === 'draw' ? 'MATCH NUL' : gameOutcome === 'abandoned' ? 'PARTIE TERMINÉE' : 'FIN DE PARTIE'}</span>
+                    <h2>{gameResultLabel(gameOutcome)}</h2>
+                    <p>{activeGameResultMessage}</p>
+                  </div>
+                  <div className="game-result-stats">
+                    <span><strong>{gameFinishedAt ? `${durationMinutes}:${String(durationSeconds).padStart(2, '0')}` : '—'}</strong>Durée</span>
+                    <span><strong>{activeGameProfile?.games_played ?? 0}</strong>Parties jouées</span>
+                    <span><strong>{activeGameProfile?.wins ?? 0} / {activeGameProfile?.draws ?? 0} / {activeGameProfile?.losses ?? 0}</strong>V / N / D</span>
+                  </div>
+                  <button type="button" onClick={() => void startGame(gameTab)}>REJOUER</button>
+                </section>
+              )}
+              {gameTab === 'chess' && (
+                <div className="game-layout">
+                <div className="chess-board" data-game-board="chess" aria-label="Plateau d'échecs">
                   {chess.board().map((rank, row) =>
                     rank.map((piece, col) => {
                       const square = `${'abcdefgh'[col]}${8 - row}` as Square
-                      const symbol = piece ? ({ w: { k: '♔', q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' }, b: { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' } })[piece.color][piece.type] : ''
-                      return <button key={square} className={`${(row + col) % 2 ? 'dark' : 'light'} ${selectedSquare === square ? 'selected' : ''}`} onClick={() => squareClick(square)}>{symbol}</button>
+                      const legalTarget = selectedSquare && chessLegalMoves.some((move) => move.startsWith(`${selectedSquare}${square}`))
+                      const lastFrom = chessLastMove?.slice(0, 2) === square
+                      const lastTo = chessLastMove?.slice(2, 4) === square
+                      return <button key={square} data-cell={`${row},${col}`} aria-label={`Case ${square}${piece ? `, ${piece.color === 'w' ? 'blanc' : 'noir'} ${piece.type}` : ''}`} className={`${(row + col) % 2 ? 'dark' : 'light'} ${selectedSquare === square ? 'selected' : ''} ${legalTarget ? 'legal-target' : ''} ${lastFrom || lastTo ? 'last-move' : ''}`} onClick={() => void squareClick(square)}>{piece && <ChessPiece type={piece.type} color={piece.color} />}</button>
                     }),
                   )}
                 </div>
                 <aside className="game-panel">
                   <h2>Échecs</h2>
+                  <p><strong>Tour:</strong> {chess.turn() === 'w' ? 'Vous' : 'A.T.L.A.S.'}</p>
                   <p><strong>État:</strong> {chessStatus || 'Nouvelle partie requise'}</p>
-                  <label>Difficulté
-                    <select value={difficulty} onChange={(event) => setDifficulty(Number(event.target.value))}>
-                      <option value={1}>Entraînement</option><option value={2}>Standard</option><option value={3}>Élevée</option>
-                    </select>
-                  </label>
+                  <p><strong>Dernier coup:</strong> {chessHistory[chessHistory.length - 1] || '—'}</p>
                   <button onClick={newChessGame}>NOUVELLE PARTIE</button>
+                  <button onClick={() => void undoCurrentGame()} disabled={!chessGameId || chessFinished || chessHistory.length === 0}>ANNULER LE TOUR</button>
+                  <button onClick={() => { void abandonCurrentGame() }} disabled={!chessGameId || chessFinished}>ABANDONNER</button>
                   <h3>Historique</h3>
                   <div className="move-history">{chessHistory.map((move, index) => <span key={`${move}-${index}`}>{index + 1}. {move}</span>)}</div>
                   {chessFen && <p className="fen">{chessFen}</p>}
                 </aside>
-              </div>
-            )}
-            {gameTab === 'draughts' && (
-              <div className="game-layout">
-                <div className="draught-board" aria-label="Plateau de dames 10×10">
+                </div>
+              )}
+              {gameTab === 'draughts' && (
+                <div className="game-layout">
+                <div className="draught-board" data-game-board="draughts" aria-label="Plateau de dames 10×10">
                   {draughtBoard.flatMap((rank, row) =>
-                    rank.map((piece, col) => (
-                      <button key={`${row}-${col}`} className={`${(row + col) % 2 ? 'dark' : 'light'} ${draughtSelected?.[0] === row && draughtSelected?.[1] === col ? 'selected' : ''}`} onClick={() => draughtSquare(row, col)}>
-                        {piece !== 0 && <span className={piece > 0 ? 'white-piece' : 'black-piece'}>{Math.abs(piece) === 2 ? 'K' : ''}</span>}
+                    rank.map((piece, col) => {
+                      const legalTarget = draughtSelected && draughtLegalMoves.some(
+                        (move) => move.from[0] === draughtSelected[0]
+                          && move.from[1] === draughtSelected[1]
+                          && move.to[0] === row
+                          && move.to[1] === col,
+                      )
+                      const lastFrom = draughtLastMove?.from[0] === row && draughtLastMove.from[1] === col
+                      const lastTo = draughtLastMove?.to[0] === row && draughtLastMove.to[1] === col
+                      return <button key={`${row}-${col}`} data-cell={`${row},${col}`} aria-label={`Case ${String.fromCharCode(97 + col)}${10 - row}${piece !== 0 ? ', occupée' : ''}`} className={`${(row + col) % 2 ? 'dark' : 'light'} ${draughtSelected?.[0] === row && draughtSelected?.[1] === col ? 'selected' : ''} ${legalTarget ? 'legal-target' : ''} ${lastFrom || lastTo ? 'last-move' : ''}`} onClick={() => void draughtSquare(row, col)}>
+                        {piece !== 0 && (
+                          <span className={`${piece > 0 ? 'white-piece' : 'black-piece'} draught-piece`} data-game-piece>
+                            {Math.abs(piece) === 2 && (
+                              <svg viewBox="0 0 32 32" aria-hidden="true">
+                                <path d="M5 24h22l-2 4H7zM7 22l2-11 7 6 7-6 2 11zM8 7l1.5 2L11 7l1.5 2L14 7l1.5 2L17 7l1.5 2L20 7l1.5 2L23 7l1.5 2L26 7l-2 3H8z" />
+                              </svg>
+                            )}
+                          </span>
+                        )}
                       </button>
-                    )),
+                    }),
                   )}
                 </div>
                 <aside className="game-panel">
                   <h2>Dames internationales</h2>
                   <p><strong>Tour:</strong> {draughtTurn === 'white' ? 'Blanc' : 'Noir'}</p>
-                  <label>Difficulté
-                    <select value={difficulty} onChange={(event) => setDifficulty(Number(event.target.value))}>
-                      <option value={1}>Entraînement</option><option value={2}>Standard</option><option value={3}>Élevée</option>
-                    </select>
-                  </label>
+                  <p><strong>État:</strong> {draughtStatus || 'Nouvelle partie requise'}</p>
+                  <p><strong>Dernier coup:</strong> {draughtHistory[draughtHistory.length - 1] || '—'}</p>
                   <button onClick={newDraughtGame}>NOUVELLE PARTIE</button>
-                  <p>Règles internationales: prise obligatoire sur 10×10.</p>
+                  <button onClick={() => void undoCurrentGame()} disabled={!draughtGameId || draughtFinished || draughtHistory.length === 0}>ANNULER LE TOUR</button>
+                  <button onClick={() => { void abandonCurrentGame() }} disabled={!draughtGameId || draughtFinished}>ABANDONNER</button>
+                  <h3>Historique</h3>
+                  <div className="move-history">{draughtHistory.map((move, index) => <span key={`${move}-${index}`}>{index + 1}. {move}</span>)}</div>
+                  <p>Dames internationales · prise obligatoire maximale · rois volants.</p>
                 </aside>
-              </div>
-            )}
-            {gameTab === 'unavailable' && (
-              <div className="unavailable-card"><strong>NON DISPONIBLE</strong><p>Go, backgammon, puissance 4, Othello et morpion ne sont pas encore implémentés.</p></div>
-            )}
+                </div>
+              )}
+              {gameTab === 'connect4' && (
+                <div className="game-layout">
+                  <div className="connect-four-column">
+                    <div className="connect-columns" aria-label="Choisir une colonne">
+                      {Array.from({ length: 7 }, (_, column) => (
+                        <button
+                          key={column}
+                          type="button"
+                          aria-label={`Jouer dans la colonne ${column + 1}`}
+                          disabled={!connectFourGameId || connectFourFinished || !connectFourLegalMoves.includes(column)}
+                          onClick={() => void playConnectFourColumn(column)}
+                        >
+                          <ArrowDown size={18} aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="connect-four-board" data-game-board="connect4" role="grid" aria-label="Plateau de Puissance 4">
+                      {connectFourBoard.map((row, rowIndex) => (
+                        <div key={rowIndex} role="row" className="connect-board-row">
+                          {row.map((piece, column) => (
+                            <div
+                              key={`${rowIndex}-${column}`}
+                              data-cell={`${rowIndex},${column}`}
+                              role="gridcell"
+                              aria-label={`Ligne ${rowIndex + 1}, colonne ${column + 1}${piece ? ', occupée' : ''}`}
+                              className={`connect-cell ${piece === 1 ? 'player-disc' : piece === -1 ? 'atlas-disc' : ''} ${connectFourLastMove?.row === rowIndex && connectFourLastMove.column === column ? 'last-move' : ''}`}
+                            >
+                              <span data-game-piece={piece !== 0 ? '' : undefined} />
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <aside className="game-panel">
+                    <h2>Puissance 4</h2>
+                    <p><strong>Tour:</strong> {connectFourTurn === 'white' ? 'Vous' : 'A.T.L.A.S.'}</p>
+                    <p><strong>État:</strong> {connectFourStatus || 'Nouvelle partie requise'}</p>
+                    <p><strong>Dernier coup:</strong> {connectFourLastMove ? `Colonne ${connectFourLastMove.column + 1}` : '—'}</p>
+                    <button onClick={() => void startGame('connect4')}>NOUVELLE PARTIE</button>
+                    <button onClick={() => void undoCurrentGame()} disabled={!connectFourGameId || connectFourFinished || connectFourHistory.length === 0}>ANNULER LE TOUR</button>
+                    <button onClick={() => { void abandonCurrentGame() }} disabled={!connectFourGameId || connectFourFinished}>ABANDONNER</button>
+                    <h3>Historique</h3>
+                    <div className="move-history">{connectFourHistory.map((column, index) => <span key={`${column}-${index}`}>{index + 1}. C{column + 1}</span>)}</div>
+                  </aside>
+                </div>
+              )}
+              {gameTab === 'tic_tac_toe' && (
+                <div className="game-layout">
+                  <div className="tic-tac-toe-board" data-game-board="tic_tac_toe" role="group" aria-label="Plateau de morpion">
+                    {ticTacToeBoard.flatMap((row, rowIndex) => row.map((piece, column) => {
+                      const legal = ticTacToeLegalMoves.some((move) => move.row === rowIndex && move.column === column)
+                      return (
+                        <button
+                          key={`${rowIndex}-${column}`}
+                          data-cell={`${rowIndex},${column}`}
+                          type="button"
+                          aria-label={`Case ${rowIndex + 1}, ${column + 1}${piece ? ', occupée' : ''}`}
+                          disabled={!ticTacToeGameId || ticTacToeFinished || !legal}
+                          className={`${piece === 1 ? 'player-mark' : piece === -1 ? 'atlas-mark' : ''} ${ticTacToeLastMove?.row === rowIndex && ticTacToeLastMove.column === column ? 'last-move' : ''}`}
+                          onClick={() => void playTicTacToeCell(rowIndex, column)}
+                        >
+                          {piece !== 0 && <span data-game-piece>{piece === 1 ? 'X' : 'O'}</span>}
+                        </button>
+                      )
+                    }))}
+                  </div>
+                  <aside className="game-panel">
+                    <h2>Morpion</h2>
+                    <p><strong>Tour:</strong> {ticTacToeTurn === 'white' ? 'Vous · X' : 'A.T.L.A.S. · O'}</p>
+                    <p><strong>État:</strong> {ticTacToeStatus || 'Nouvelle partie requise'}</p>
+                    <p><strong>Dernier coup:</strong> {ticTacToeLastMove ? `${ticTacToeLastMove.row + 1}, ${ticTacToeLastMove.column + 1}` : '—'}</p>
+                    <button onClick={() => void startGame('tic_tac_toe')}>NOUVELLE PARTIE</button>
+                    <button onClick={() => void undoCurrentGame()} disabled={!ticTacToeGameId || ticTacToeFinished || ticTacToeHistory.length === 0}>ANNULER LE TOUR</button>
+                    <button onClick={() => { void abandonCurrentGame() }} disabled={!ticTacToeGameId || ticTacToeFinished}>ABANDONNER</button>
+                    <h3>Historique</h3>
+                    <div className="move-history">{ticTacToeHistory.map((cell, index) => <span key={`${cell}-${index}`}>{index + 1}. {String.fromCharCode(65 + (cell % 3))}{Math.floor(cell / 3) + 1}</span>)}</div>
+                  </aside>
+                </div>
+              )}
+              <section className="game-chat">
+                <h2>Conversation avec A.T.L.A.S.</h2>
+                <div className="game-chat-messages" aria-live="polite">
+                  {gameMessages.map((message, index) => (
+                    <div className={`game-chat-message ${message.role}`} key={`${message.role}-${index}`}>
+                      <strong>{message.role === 'user' ? 'VOUS' : message.role === 'atlas' ? 'A.T.L.A.S.' : 'SYSTÈME'}</strong>
+                      <span>{message.content}</span>
+                    </div>
+                  ))}
+                  {gameMessages.length === 0 && <p className="empty-copy">Lance une partie pour discuter de la position avec A.T.L.A.S.</p>}
+                </div>
+                <form className="game-chat-input" onSubmit={(event) => { event.preventDefault(); void sendGameMessage() }}>
+                  <input value={gameDraft} onChange={(event) => setGameDraft(event.target.value)} placeholder="Parlez de la partie…" />
+                  <IconButton type="submit" label="Envoyer le message" icon={<Send />} disabled={!(gameTab === 'chess' ? chessGameId : gameTab === 'draughts' ? draughtGameId : gameTab === 'connect4' ? connectFourGameId : ticTacToeGameId) || !gameDraft.trim()} />
+                </form>
+              </section>
+            </div>
           </div>
         )}
 
         {page === 'Intelligence' && (
           <div className="page-view">
             <header><span>INTELLIGENCE</span><h1>FOURNISSEURS IA</h1></header>
-            <div className="provider-grid">
-              {providers.map((item) => (
-                <article key={item.provider}>
-                  <div><h2>{item.provider.toUpperCase()}</h2><span className={`provider-status ${item.status}`}>{item.status === 'connected' ? 'CONNECTÉ' : item.status === 'configuration_required' ? 'CONFIGURATION REQUISE' : item.status === 'disabled' ? 'DÉSACTIVÉ' : item.status === 'rate_limited' ? 'QUOTA / DÉBIT' : 'ERREUR'}</span></div>
-                  <p>{item.detail}</p>
-                  {item.status !== 'connected' && item.status !== 'disabled' && <button onClick={() => setPage('Paramètres')}>CONFIGURER</button>}
-                </article>
-              ))}
-            </div>
+            {authStatus?.role === 'owner' && (
+              <IconButton label="Recharger la configuration des fournisseurs" icon={<RefreshCw />} onClick={() => { void reloadProviderSettings() }} />
+            )}
+            {authStatus?.role === 'owner' ? (
+              <div className="provider-grid">
+                {providers.map((item) => (
+                  <article key={item.provider}>
+                    <div><h2>{item.provider.toUpperCase()}</h2><span className={`provider-status ${item.status}`}>{item.status === 'connected' ? 'CONNECTÉ' : item.status === 'tested' ? 'TEST RÉUSSI' : item.status === 'observed' ? 'RÉPONSE OBSERVÉE' : item.status === 'not_tested' ? 'NON TESTÉ' : item.status === 'configuration_required' ? 'CONFIGURATION REQUISE' : item.status === 'disabled' ? 'DÉSACTIVÉ' : item.status === 'rate_limited' ? 'QUOTA / DÉBIT' : 'ERREUR'}</span></div>
+                    <p>{item.detail}</p>
+                    {item.status !== 'connected' && item.status !== 'disabled' && <button onClick={() => setPage('Paramètres')}>CONFIGURER</button>}
+                    {item.enabled && item.configured && (
+                      <button onClick={() => { void testAIProvider(item.provider) }}>TESTER CE FOURNISSEUR</button>
+                    )}
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <p className="memory-notice">Les détails techniques sont réservés à l’administration.</p>
+            )}
           </div>
         )}
 
@@ -1815,29 +3331,41 @@ function App() {
                   </select>
                 </label>
                 <label>Reconnaissance (STT)
-                  <select value={sttProvider} onChange={(event) => changeSttProvider(event.target.value as 'browser' | 'google' | 'local')}>
+                  <select value={sttProvider} onChange={(event) => changeSttProvider(event.target.value as 'browser' | 'google' | 'deepgram' | 'local')}>
                     <option value="browser">Moteur navigateur</option>
                     <option value="google">Google Cloud Speech-to-Text</option>
+                    <option value="deepgram">Deepgram (transcription après capture)</option>
                     <option value="local" disabled>Local — non disponible</option>
                   </select>
                 </label>
                 <p>Google Cloud : {voiceProviderTests.google?.status || voiceServiceStatus?.stt.google.state || 'non vérifié'}</p>
                 <button onClick={() => { void testVoiceProvider('google') }}>TESTER LA CONNEXION GOOGLE</button>
                 {voiceProviderTests.google && <p>{voiceProviderTests.google.detail}</p>}
+                <p>Deepgram : {voiceProviderTests.deepgram?.status || voiceServiceStatus?.stt.deepgram.state || 'non vérifié'}</p>
+                <button onClick={() => { void testVoiceProvider('deepgram') }}>TESTER LA CONNEXION DEEPGRAM</button>
+                {voiceProviderTests.deepgram && <p>{voiceProviderTests.deepgram.detail}</p>}
               </article>
               <article>
                 <h2>Synthèse (TTS)</h2>
                 <label>Fournisseur
-                  <select value={ttsProvider} onChange={(event) => changeTtsProvider(event.target.value as 'browser' | 'elevenlabs' | 'local')}>
+                  <select value={ttsProvider} onChange={(event) => changeTtsProvider(event.target.value as 'browser' | 'elevenlabs' | 'google' | 'cartesia' | 'local')}>
                     <option value="browser">Voix du navigateur</option>
                     <option value="elevenlabs">ElevenLabs</option>
+                    <option value="google">Google Cloud Text-to-Speech</option>
+                    <option value="cartesia">Cartesia</option>
                     <option value="local" disabled>Local — non disponible</option>
                   </select>
                 </label>
                 <p>ElevenLabs : {voiceProviderTests.elevenlabs?.status || voiceServiceStatus?.tts.elevenlabs.state || 'non vérifié'}</p>
-                <p>Profil {voiceLanguage}: {voiceServiceStatus?.tts.elevenlabs.voices[voiceLanguage] ? 'voix configurée côté serveur' : 'ID de voix non configuré'}</p>
+                <p>Google TTS : {voiceProviderTests.google_tts?.status || voiceServiceStatus?.tts.google.state || 'non vérifié'}</p>
+                <p>Cartesia : {voiceProviderTests.cartesia?.status || voiceServiceStatus?.tts.cartesia.state || 'non vérifié'}</p>
+                <p>Profil {voiceLanguage}: {ttsProvider !== 'browser' && ttsProvider !== 'local' && voiceServiceStatus?.tts[ttsProvider].voices[voiceLanguage] ? 'voix configurée côté serveur' : 'identifiant de voix à configurer pour ce fournisseur'}</p>
                 <button onClick={() => { void testVoiceProvider('elevenlabs') }}>TESTER LA CONNEXION ELEVENLABS</button>
                 {voiceProviderTests.elevenlabs && <p>{voiceProviderTests.elevenlabs.detail}</p>}
+                <button onClick={() => { void testVoiceProvider('google_tts') }}>TESTER GOOGLE TTS</button>
+                {voiceProviderTests.google_tts && <p>{voiceProviderTests.google_tts.detail}</p>}
+                <button onClick={() => { void testVoiceProvider('cartesia') }}>TESTER CARTESIA</button>
+                {voiceProviderTests.cartesia && <p>{voiceProviderTests.cartesia.detail}</p>}
                 <button onClick={() => speakText(voiceLanguage === 'fr-FR' ? 'Bonjour. Ceci est un test vocal réel de F.R.I.D.A.Y.' : 'Hello. This is a real F.R.I.D.A.Y. voice test.')}>
                   TESTER LA SYNTHÈSE RÉELLE
                 </button>
@@ -1849,16 +3377,14 @@ function App() {
                 <strong className={`voice-state ${voiceStatus === 'erreur' ? 'error' : ''}`}>{voiceStatus.toUpperCase()}</strong>
                 <p>{voiceError || 'Le microphone n’est activé qu’à votre demande. Aucun fichier audio n’est conservé.'}</p>
                 <div className="voice-actions">
-                  <button disabled={!voiceEnabled} onClick={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? stopListening : startListening}>
-                    {voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'ARRÊTER L’ÉCOUTE' : 'ACTIVER LE MICROPHONE'}
-                  </button>
-                  <button onClick={stopSpeaking}>COUPER LA VOIX</button>
-                  <button onClick={repeatLastResponse}>RÉPÉTER</button>
+                  <IconButton label={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} icon={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare /> : <Mic />} disabled={!voiceEnabled} onClick={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? stopListening : startListening} />
+                  <IconButton label="Couper la voix" icon={<VolumeX />} onClick={stopSpeaking} />
+                  <IconButton label="Répéter la dernière réponse" icon={<AudioLines />} onClick={repeatLastResponse} />
                 </div>
               </article>
               <article>
                 <h2>Reconnaissance vocale</h2>
-                <p><strong>STT sélectionné:</strong> {sttProvider === 'google' ? 'Google Cloud Speech-to-Text' : sttProvider === 'local' ? 'Moteur local indisponible' : (window.SpeechRecognition || window.webkitSpeechRecognition) ? 'Service navigateur disponible' : 'SERVICE VOCAL NON CONFIGURÉ'}</p>
+                <p><strong>STT sélectionné:</strong> {sttProvider === 'google' ? 'Google Cloud Speech-to-Text' : sttProvider === 'deepgram' ? 'Deepgram (transcription après capture)' : sttProvider === 'local' ? 'Moteur local indisponible' : (window.SpeechRecognition || window.webkitSpeechRecognition) ? 'Service navigateur disponible' : 'SERVICE VOCAL NON CONFIGURÉ'}</p>
                 <p><strong>Langue:</strong> {voiceLanguage === 'fr-FR' ? 'Français (fr-FR)' : 'Anglais britannique (en-GB)'}</p>
                 <label>Langue vocale
                   <select value={voiceLanguage} onChange={(event) => changeVoiceLanguage(event.target.value as 'fr-FR' | 'en-GB')}>
@@ -1872,7 +3398,7 @@ function App() {
               </article>
               <article>
                 <h2>Synthèse vocale</h2>
-                <p><strong>TTS sélectionné:</strong> {ttsProvider === 'elevenlabs' ? 'ElevenLabs' : ttsProvider === 'local' ? 'Moteur local indisponible' : 'Voix navigateur'}</p>
+                <p><strong>TTS sélectionné:</strong> {ttsProvider === 'elevenlabs' ? 'ElevenLabs' : ttsProvider === 'google' ? 'Google Cloud Text-to-Speech' : ttsProvider === 'cartesia' ? 'Cartesia' : ttsProvider === 'local' ? 'Moteur local indisponible' : 'Voix navigateur'}</p>
                 <label><input type="checkbox" checked={voiceMode} disabled={!voiceEnabled} onChange={(event) => changeAutoSpeak(event.target.checked)} /> Lire automatiquement les réponses</label>
                 <label>Voix
                   <select value={voiceURI} onChange={(event) => setVoiceURI(event.target.value)}>
@@ -1918,7 +3444,7 @@ function App() {
               </article>
             </section>
             <section className="recovery-journal">
-              <div><h2>Journal des incidents et récupérations</h2><button onClick={() => { void loadRecoveryEvents().catch((error) => setRecoveryNotice(`Journal RECOVERY inaccessible: ${(error as Error).message}`)) }}>ACTUALISER</button></div>
+              <div><h2>Journal des incidents et récupérations</h2><IconButton label="Actualiser le journal" icon={<RefreshCw />} onClick={() => { void loadRecoveryEvents().catch((error) => setRecoveryNotice(`Journal RECOVERY inaccessible: ${(error as Error).message}`)) }} /></div>
               {recoveryEvents.length
                 ? recoveryEvents.map((entry) => (
                   <article key={entry.id}>
@@ -1936,16 +3462,44 @@ function App() {
           <div className="page-view">
             <header><span>SYSTÈME</span><h1>PARAMÈTRES</h1></header>
             <section className="settings-grid">
-              <article><h2>Fournisseur actif</h2><select value={provider} onChange={(event) => setProvider(event.target.value)}>
-                <option value="">Aucun fournisseur sélectionné</option>
-                {Object.entries(status?.providers || {}).filter(([, configured]) => configured).map(([name]) => <option key={name} value={name}>{name}</option>)}
-              </select><p>La sélection est actuelle pour la session. Les clés restent côté backend.</p></article>
+              <article className="theme-setting">
+                <h2>Apparence</h2>
+                <label htmlFor="theme-preference">Thème de l’application</label>
+                <select
+                  id="theme-preference"
+                  value={themePreference}
+                  onChange={(event) => changeThemePreference(event.target.value as ThemePreference)}
+                >
+                  <option value="dark">Sombre</option>
+                  <option value="light">Clair</option>
+                  <option value="system">Automatique (préférence système)</option>
+                </select>
+                <p>Le thème s’applique immédiatement à tous les modules et suit les changements système en mode automatique.</p>
+              </article>
+              {authStatus?.role === 'owner' && (
+                <article><h2>Fournisseur actif</h2><select value={provider} onChange={(event) => setProvider(event.target.value)}>
+                  <option value="">Aucun fournisseur sélectionné</option>
+                  {Object.entries(status?.providers || {}).filter(([, configured]) => configured).map(([name]) => <option key={name} value={name}>{name}</option>)}
+                </select><p>La sélection est actuelle pour la session. Les clés restent côté backend.</p></article>
+              )}
               <article><h2>Langue vocale</h2><select value={voiceLanguage} onChange={(event) => changeVoiceLanguage(event.target.value as 'fr-FR' | 'en-GB')}>
                 <option value="fr-FR">Français (fr-FR)</option>
                 <option value="en-GB">Anglais britannique (en-GB)</option>
               </select><p>La langue sélectionnée pilote à la fois la reconnaissance et la synthèse.</p></article>
               <article><h2>Modules</h2><p>A.T.L.A.S. / CORE: {status?.core}</p><p>GRIOT / MÉMOIRE: {status?.memory}</p><p>E.D.I.T.H. / CONTRÔLES SENTINEL LIMITÉS: {status?.sentinel}</p></article>
-              <article><h2>E.D.I.T.H. · CONTRÔLES ACTUELS LIMITÉS</h2><p>Le contrôle SENTINEL bloque certains motifs de demande et journalise des actions; il ne constitue pas un système complet de permissions ou de cybersécurité.</p><button className="danger-button" onClick={toggleEmergencyStop}>{status?.emergency_stop ? 'RÉACTIVER ATLAS' : 'ARRÊT D’URGENCE'}</button></article>
+              <article>
+                <h2>E.D.I.T.H. · CONTRÔLES ACTUELS LIMITÉS</h2>
+                <p>Le contrôle SENTINEL bloque certains motifs de demande et journalise des actions; il ne constitue pas un système complet de permissions ou de cybersécurité.</p>
+                <button
+                  className="danger-button sentinel-toggle-button"
+                  onClick={() => { void toggleEmergencyStop() }}
+                  aria-pressed={Boolean(status?.emergency_stop)}
+                  aria-label={status?.emergency_stop ? 'Désactiver l’arrêt d’urgence SENTINEL' : 'Activer l’arrêt d’urgence SENTINEL'}
+                >
+                  {status?.emergency_stop ? <ShieldOff size={17} aria-hidden="true" /> : <ShieldAlert size={17} aria-hidden="true" />}
+                  {status?.emergency_stop ? 'DÉSACTIVER SENTINEL' : 'ARRÊT D’URGENCE SENTINEL'}
+                </button>
+              </article>
               <article><h2>Sessions propriétaire</h2><p>Révoque toutes les sessions actives immédiatement, y compris celle-ci.</p><button className="danger-button" onClick={() => { void revokeAllSessions() }}>RÉVOQUER TOUTES LES SESSIONS</button></article>
             </section>
             {authStatus?.role === 'owner' && (
@@ -1954,7 +3508,7 @@ function App() {
                 <p className="memory-notice">
                   Informations d’exécution réservées au propriétaire : rôles sollicités, états, erreurs, durées et coûts disponibles. Les analyses détaillées et chaînes de pensée ne sont pas exposées.
                 </p>
-                <button type="button" onClick={() => { void loadCouncilDiagnostics() }}>ACTUALISER LES DIAGNOSTICS</button>
+                <IconButton label="Actualiser les diagnostics" icon={<RefreshCw />} onClick={() => { void loadCouncilDiagnostics() }} />
                 {councilDiagnosticsError && <p role="alert">{councilDiagnosticsError}</p>}
                 <section className="settings-grid">
                   <article>
@@ -1964,6 +3518,19 @@ function App() {
                     {councilStatus?.agents.map((agent: CouncilAgentStatus) => (
                       <p key={agent.id}>{agent.label}: {agent.configured ? `${agent.provider || 'fournisseur hérité'} · ${agent.model || 'modèle hérité'}` : 'non configuré'}</p>
                     ))}
+                  </article>
+                  <article>
+                    <h2>Métadonnées des réponses — conversation ouverte</h2>
+                    {messages
+                      .filter((message) => message.role === 'assistant' && message.provider !== 'atlas' && message.provider !== 'system')
+                      .map((message) => (
+                        <p key={message.id}>
+                          Réponse {message.id} · {message.provider} · {message.model || 'modèle non communiqué'} · {message.mode}
+                        </p>
+                      ))}
+                    {!messages.some((message) => message.role === 'assistant' && message.provider !== 'atlas' && message.provider !== 'system') && (
+                      <p className="empty-copy">Aucune métadonnée fournisseur/modèle disponible dans cette conversation.</p>
+                    )}
                   </article>
                   <article>
                     <h2>Événements récents</h2>
@@ -2019,16 +3586,19 @@ function App() {
                   </select>
                 </label>
                 <label>Reconnaissance STT
-                  <select value={sttProvider} onChange={(event) => changeSttProvider(event.target.value as 'browser' | 'google' | 'local')}>
+                  <select value={sttProvider} onChange={(event) => changeSttProvider(event.target.value as 'browser' | 'google' | 'deepgram' | 'local')}>
                     <option value="browser">Moteur navigateur</option>
                     <option value="google">Google Cloud Speech-to-Text</option>
+                    <option value="deepgram">Deepgram (transcription après capture)</option>
                     <option value="local" disabled>Local — non disponible</option>
                   </select>
                 </label>
                 <label>Synthèse TTS
-                  <select value={ttsProvider} onChange={(event) => changeTtsProvider(event.target.value as 'browser' | 'elevenlabs' | 'local')}>
+                  <select value={ttsProvider} onChange={(event) => changeTtsProvider(event.target.value as 'browser' | 'elevenlabs' | 'google' | 'cartesia' | 'local')}>
                     <option value="browser">Voix navigateur</option>
                     <option value="elevenlabs">ElevenLabs</option>
+                    <option value="google">Google Cloud Text-to-Speech</option>
+                    <option value="cartesia">Cartesia</option>
                     <option value="local" disabled>Local — non disponible</option>
                   </select>
                 </label>
@@ -2039,11 +3609,15 @@ function App() {
                 <h2>Tests réels des fournisseurs</h2>
                 <p>Google Cloud : {voiceProviderTests.google?.status || voiceServiceStatus?.stt.google.state || 'non vérifié'}</p>
                 <button onClick={() => { void testVoiceProvider('google') }}>TESTER GOOGLE STT</button>
+                <p>Deepgram : {voiceProviderTests.deepgram?.status || voiceServiceStatus?.stt.deepgram.state || 'non vérifié'}</p>
+                <button onClick={() => { void testVoiceProvider('deepgram') }}>TESTER DEEPGRAM STT</button>
                 <p>ElevenLabs : {voiceProviderTests.elevenlabs?.status || voiceServiceStatus?.tts.elevenlabs.state || 'non vérifié'}</p>
                 <button onClick={() => { void testVoiceProvider('elevenlabs') }}>TESTER ELEVENLABS</button>
-                {(voiceProviderTests.google || voiceProviderTests.elevenlabs) && (
-                  <p>{voiceProviderTests.google?.detail || voiceProviderTests.elevenlabs?.detail}</p>
-                )}
+                <p>Google TTS : {voiceProviderTests.google_tts?.status || voiceServiceStatus?.tts.google.state || 'non vérifié'}</p>
+                <button onClick={() => { void testVoiceProvider('google_tts') }}>TESTER GOOGLE TTS</button>
+                <p>Cartesia : {voiceProviderTests.cartesia?.status || voiceServiceStatus?.tts.cartesia.state || 'non vérifié'}</p>
+                <button onClick={() => { void testVoiceProvider('cartesia') }}>TESTER CARTESIA</button>
+                {Object.values(voiceProviderTests).map((test) => <p key={test.provider}>{test.detail}</p>)}
               </article>
             </section>
           </div>
@@ -2117,7 +3691,7 @@ function App() {
             <header><span>SYSTÈME</span><h1>CENTRE DE CONTRÔLE</h1></header>
             <div className="control-grid">
               <article><h2>Backend</h2><strong>{backendError ? 'INACCESSIBLE' : 'OPÉRATIONNEL'}</strong></article>
-              <article><h2>IA</h2><strong>{provider ? `${provider.toUpperCase()} SÉLECTIONNÉ` : 'NON CONNECTÉ'}</strong></article>
+              <article><h2>Intelligence</h2><strong>{provider ? 'A.T.L.A.S. CONFIGURÉ' : 'CONFIGURATION REQUISE'}</strong></article>
               <article><h2>Mémoire</h2><strong>{memory.length} SOUVENIRS</strong></article>
               <article><h2>SENTINEL</h2><strong>{status?.emergency_stop ? 'ARRÊT D’URGENCE' : 'ACTIF'}</strong></article>
             </div>

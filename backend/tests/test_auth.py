@@ -144,6 +144,59 @@ def test_mutations_require_an_allowed_browser_origin(isolated_auth_database):
         assert response.status_code == 403
 
 
+def test_owner_can_hot_reload_provider_config_without_exposing_credentials(
+    isolated_auth_database, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+    from app.config import Settings
+
+    settings = Settings(
+        _env_file=None,
+        groq_api_key="private-reload-key",
+        groq_model="configured-model",
+        groq_enabled=True,
+        perplexity_api_key="private-perplexity-key",
+        perplexity_model="perplexity/sonar-pro",
+        perplexity_enabled=True,
+        deepgram_api_key="private-deepgram-key",
+        deepgram_stt_model="nova-3",
+        deepgram_stt_enabled=True,
+    )
+    cleared = []
+    monkeypatch.setattr(main, "reload_settings", lambda: settings)
+    monkeypatch.setattr(
+        main.knowledge_network,
+        "clear_cache",
+        lambda: cleared.append(True),
+    )
+    with TestClient(main.app, authenticated=False) as client:
+        login = client.post(
+            "/api/auth/login",
+            json={"password": "test-owner-password-strong"},
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/providers/reload",
+            headers={"Origin": "http://127.0.0.1:5173"},
+        )
+    assert response.status_code == 200
+    assert response.json()["reloaded"] is True
+    providers = {item["provider"]: item for item in response.json()["providers"]}
+    assert providers["groq"] == {
+        "provider": "groq",
+        "enabled": True,
+        "configured": True,
+    }
+    assert response.json()["perplexity"]["configured"] is True
+    assert response.json()["voice"]["deepgram"] is True
+    assert "private-reload-key" not in response.text
+    assert "private-perplexity-key" not in response.text
+    assert "private-deepgram-key" not in response.text
+    assert cleared == [True]
+
+
 def test_missing_auth_configuration_fails_closed():
     from fastapi.testclient import TestClient
 
@@ -223,14 +276,23 @@ def test_voice_websocket_rejects_anonymous_sessions():
         assert disconnected.value.code == 1008
 
 
-def test_audit_logger_redacts_provider_tokens():
+def test_audit_logger_redacts_provider_tokens(monkeypatch):
     from sqlalchemy import create_engine, select
     from sqlalchemy.orm import Session
 
     import app.main as main
+    from app.config import Settings
     from app.database import Base
     from app.models import Event
 
+    secrets = {
+        "openai_api_key": "test-openai-secret-value",
+        "anthropic_api_key": "test-anthropic-secret-value",
+        "openalex_api_key": "test-openalex-secret-value",
+        "resend_api_key": "test-resend-secret-value",
+    }
+    settings = Settings(_env_file=None, **secrets)
+    monkeypatch.setattr(main, "get_settings", lambda: settings)
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine) as db:
@@ -238,10 +300,13 @@ def test_audit_logger_redacts_provider_tokens():
             db,
             "error",
             "test",
-            "provider returned Bearer abcdef123 and gsk_abcdefghijklmnopqrstuvwxyz012345",
+            "provider returned Bearer abcdef123 and "
+            "gsk_abcdefghijklmnopqrstuvwxyz012345 "
+            + " ".join(secrets.values()),
         )
         description = db.execute(select(Event.description)).scalar_one()
         assert "abcdef123" not in description
         assert "gsk_abcdefghijklmnopqrstuvwxyz012345" not in description
+        assert all(secret not in description for secret in secrets.values())
         assert "[REDACTED]" in description
     engine.dispose()

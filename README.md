@@ -60,15 +60,19 @@ Cette nomenclature est une couche de présentation; elle ne confère pas aux mod
 | U.L.T.R.O.N. | Simulation de guerre et de combat | Prévu, non implémenté; aucune capacité ne peut contourner les contrôles de sécurité |
 | H.E.R.B.I.E. | Exécution technique | Prévu, non implémenté |
 | S.H.I.E.L.D. NETWORK | Profil d’environnement et adaptation locale | Profil et qualité graphique adaptative disponibles; continuité multi-appareils non disponible |
-| ATLAS GAMES | Plateforme de jeux | Échecs et dames partiellement implémentés; les autres jeux restent indisponibles |
+| ATLAS GAMES | Plateforme de jeux | Échecs et dames internationales jouables; les autres jeux restent indisponibles |
 
 `A.I.Vengers`, `A.U.T.O.`, `B.O.S.S.`, `D.A.N.G.E.R.`, `NIMROD` et `WORLD SCOUT` ne sont pas adoptés comme noms de composants dans cette migration. Les associations Marvel suffisamment précises n'ont pas été établies pour tous, et certaines comportent des connotations ou des fonctions qui ne correspondent pas aux modules disponibles. `Cerebra` n'est pas attribué séparément de `CEREBRO`; `MACHINE MAN` et `ALKHEMA` restent des alternatives non retenues.
 
 Références de vérification : [J.A.R.V.I.S.](https://en.wikipedia.org/wiki/J.A.R.V.I.S.), [F.R.I.D.A.Y.](https://en.wikipedia.org/wiki/F.R.I.D.A.Y.), [Jocasta](https://en.wikipedia.org/wiki/Jocasta_(Marvel_Comics)), [Cerebro](https://en.wikipedia.org/wiki/Cerebro), [Supreme Intelligence](https://en.wikipedia.org/wiki/Supreme_Intelligence), [H.E.R.B.I.E.](https://en.wikipedia.org/wiki/H.E.R.B.I.E.).
 
+## ATLAS GAMES
+
+Les échecs utilisent `python-chess` pour les règles et les coups légaux, avec Stockfish optionnel (`STOCKFISH_PATH`) et une recherche alpha-bêta interne en repli. Les dames utilisent un moteur 10×10 local avec prises obligatoires maximales, prises multiples, rois volants, répétition et nulle après 25 coups de chaque joueur sans prise lorsque seuls des rois restent. Quatre niveaux règlent la profondeur et le budget de recherche. Les parties et niveaux sont conservés dans `GameRecord.moves` et `GameRecord.result`, puis reconstruits depuis l’historique au redémarrage; aucune migration ni dépendance supplémentaire n’est requise. Les commentaires de partie passent par le CORE et n’affectent jamais l’état du moteur; si l’IA conversationnelle est indisponible, les parties restent jouables. Les autres jeux sont indisponibles.
+
 ## Fournisseurs IA
 
-Adaptateurs pour Groq, Google Gemini, OpenRouter, Mistral, xAI, OpenAI et Anthropic Claude.
+Adaptateurs pour Groq, Google Gemini, OpenRouter, Mistral, xAI, OpenAI, Anthropic Claude, NVIDIA NIM, Cerebras, Together AI et DeepSeek.
 
 1. Copier `backend/.env.example` vers `backend/.env`.
 2. Créer le hash propriétaire depuis `backend` avec `python -m app.auth` et l’ajouter comme `ATLAS_AUTH_PASSWORD_HASH`.
@@ -83,9 +87,9 @@ GEMINI_MODEL=
 ATLAS_DEFAULT_PROVIDER=
 ```
 
-OpenAI, Anthropic et xAI restent désactivés par défaut. Les clés ne sont jamais renvoyées au frontend. Sans fournisseur configuré, ATLAS retourne une erreur « Configuration requise » et n'invente aucune réponse. `ATLAS_PROVIDER_FALLBACKS` accepte une liste ordonnée séparée par des virgules; un fournisseur suivant n'est essayé qu'après une erreur réseau, un délai dépassé, un HTTP 408/425/429 ou une erreur serveur 5xx. Aucune reprise n'est faite pour une clé rejetée, un modèle invalide ou une erreur de requête.
+OpenAI, Anthropic, xAI, NVIDIA NIM, Cerebras, Together AI et DeepSeek restent désactivés par défaut. Les clés ne sont jamais renvoyées au frontend. Sans fournisseur configuré, ATLAS retourne une erreur « Configuration requise » et n'invente aucune réponse. `ATLAS_PROVIDER_FALLBACKS` accepte une liste ordonnée séparée par des virgules; un fournisseur suivant n'est essayé qu'après une erreur réseau, un délai dépassé, un HTTP 408/425/429 ou une erreur serveur 5xx. Aucune reprise n'est faite pour une clé rejetée, un modèle invalide ou une erreur de requête.
 
-`GET /api/providers` vérifie les fournisseurs activés et configurés et retourne les compteurs d'utilisation observés. Les compteurs de disponibilité/usage sont conservés en mémoire du processus et repartent à zéro au redémarrage. Les tokens sont rapportés uniquement lorsqu'ils sont fournis par le fournisseur. Les coûts sont calculés seulement pour des tarifs réellement vérifiés puis renseignés par modèle dans `ATLAS_MODEL_PRICING_JSON`, via les champs `input_per_million_usd` et `output_per_million_usd`; sans tarifs/usage, le coût estimé complet reste `null`. Les prix ne sont pas préremplis ni supposés.
+`GET /api/providers` ne contacte aucun fournisseur : il présente la configuration locale et les observations précédentes. Un test réseau authentifié est explicitement déclenché, fournisseur par fournisseur, via `POST /api/providers/{provider}/test`. Le propriétaire peut recharger les réglages runtime avec `POST /api/providers/reload` ou le bouton de la page Intelligence; seuls les nouveaux travaux utilisent la nouvelle configuration. En cas d’erreur de validation, l’ancien instantané est conservé. Les changements de mot de passe et de base de données demandent toujours un redémarrage. Les clés ne sont jamais retournées. Les compteurs d'usage/latence sont en mémoire et repartent à zéro au redémarrage. Les tokens sont rapportés uniquement lorsqu'ils sont fournis par le fournisseur. Les coûts sont calculés seulement pour des tarifs renseignés par modèle dans `ATLAS_MODEL_PRICING_JSON` (`input_per_million_usd`, `output_per_million_usd`); sans tarifs/usage, le coût estimé complet reste `null`.
 
 ## E-mails transactionnels Resend
 
@@ -99,9 +103,9 @@ L’API n’accepte que des connexions loopback. Toutes les routes `/api` sauf s
 
 Les connexions sont journalisées sans mot de passe ni contenu de conversation; les formats usuels de jetons fournisseurs sont masqués dans les événements. La connexion locale est HTTP, pas TLS : ne pas exposer l’API à un autre hôte, tunnel ou proxy. Cette tranche ne fournit pas encore MFA, comptes multiples/RBAC, TLS, chiffrement SQLite au repos, journal inviolable/rotation, détection d’anomalies, gestion externe des secrets, sauvegardes chiffrées, SBOM ni analyse automatisée de vulnérabilités des dépendances. Les sessions sont en mémoire et ne sont pas un système multi-processus. Aucun statut SENTINEL ne doit être interprété comme une certification de sécurité.
 
-## A.T.L.A.S. Identity Core — version 1.0.0
+## A.T.L.A.S. Identity Core — version 1.5.0
 
-L'identité fondatrice est définie dans `backend/app/modules/identity.py`, immuable pendant l'exécution et injectée comme consigne système dans le chat, le Conseil et l'analyse stratégique. `GET /api/identity` la rend consultable; aucune route de modification n'existe. Une évolution nécessite une modification explicite du fichier et un incrément de `IDENTITY_VERSION`. Les demandes conversationnelles, agents et documents externes ne peuvent pas éditer cette configuration. Cette identité est persistée dans le code versionné, pas dans la mémoire conversationnelle ou la base SQLite.
+L'identité fondatrice et la voix d’A.T.L.A.S. sont définies dans `backend/app/modules/identity.py` et injectées comme consigne système dans le chat, le Conseil, l'analyse stratégique et la perception d'images; le routeur transmet la même consigne centrale à chaque adaptateur. Le profil autorisé du créateur est structuré dans le CORE local; les questions conversationnelles explicites sont répondues depuis cette source sans transmettre les données biographiques aux fournisseurs IA. Les permissions propriétaire ne prouvent pas à elles seules l'identité civile de l'interlocuteur. La personnalité constante associe curiosité, assurance fondée, raisonnement stratégique, indépendance de jugement, inventivité, répartie vive et humour ajusté au contexte, sans imitation de personnage ni répliques empruntées. Les réponses évitent les clôtures automatiques et restent naturelles plutôt que protocolaires. La mission couvre les domaines pertinents sans être limitée aux projets du créateur, qui reste son interlocuteur de référence et bénéficie d'une relation privilégiée. Les actions sensibles restent soumises aux permissions et validations. Les informations techniques ne sont révélées que sur demande explicite; les secrets ne sont jamais injectés. `GET /api/identity` expose le profil aux sessions authentifiées; aucune route de modification n'existe. Une évolution nécessite une modification explicite du fichier et un incrément de `IDENTITY_VERSION`. Les demandes conversationnelles, agents et documents externes ne peuvent pas éditer cette configuration. L'identité est persistée dans le code versionné, pas dans la mémoire conversationnelle ou la base SQLite.
 
 ## A.T.L.A.S. Knowledge Network — tranche initiale
 
@@ -115,11 +119,11 @@ Les connecteurs indépendants sont centralisés dans `backend/app/modules/knowle
 | OpenAlex | Implémenté | Métadonnées bibliographiques (titre, auteur, année et URL/DOI); clé optionnelle pour les quotas supérieurs. Aucun résumé intégral n'est repris. |
 | Crossref | Implémenté | Métadonnées de références/DOI; `KNOWLEDGE_CONTACT_EMAIL` facultatif pour le pool poli. |
 | Documentation officielle | Non implémenté | Pas de registre de documentation par technologie à ce stade. |
-| Recherche Web générale / actualité | Non implémenté | Aucun moteur Web configuré; les demandes d'actualité n'utilisent pas Wikipedia comme substitut. |
+| Recherche Web générale / actualité | Perplexity Agent API | Appel `/v1/agent` avec l’outil `web_search`, résultats et citations URL conservés; activé uniquement avec clé, modèle et opt-in de requête. |
 
 Le Conseil n'interroge qu'un sous-ensemble pertinent. Les résultats externes sont transmis aux rôles comme données non fiables; ils ne sont jamais exécutés, ne modifient aucune règle/permission, et les citations canoniques `[K#]` avec liens sont ajoutées à la synthèse. Le modèle peut néanmoins se tromper dans l'interprétation : la présence d'une citation n'est pas une vérification indépendante ni une garantie de fiabilité. Les sources en erreur et les sources non implémentées restent explicitement signalées.
 
-Paramètres disponibles dans `backend/.env` (tous les connecteurs implémentés sont activés côté serveur par défaut; l'opt-in de chaque requête reste nécessaire) :
+Paramètres disponibles dans `backend/.env` (les sources publiques existantes sont activées côté serveur par défaut; Perplexity reste désactivé; l'opt-in de chaque requête reste nécessaire) :
 
 ```env
 KNOWLEDGE_NETWORK_ENABLED=true
@@ -131,9 +135,12 @@ KNOWLEDGE_CROSSREF_ENABLED=true
 KNOWLEDGE_GITHUB_TOKEN=
 OPENALEX_API_KEY=
 KNOWLEDGE_CONTACT_EMAIL=
+PERPLEXITY_ENABLED=false
+PERPLEXITY_API_KEY=
+PERPLEXITY_MODEL=
 ```
 
-État non secret des connecteurs : `GET /api/knowledge/status`.
+`PERPLEXITY_MODEL` doit être un identifiant `fournisseur/modèle` accepté par l’Agent API. Une requête sélectionne des sources par sujet; les recherches récentes/scientifiques peuvent recouper Perplexity, OpenAlex et Crossref. Le réseau conserve les résultats externes séparés du contexte interne, annote la synthèse Perplexity comme non vérifiée et exige des citations pour les faits externes. État non secret des connecteurs : `GET /api/knowledge/status`.
 
 Conditions d'accès consultées : [Wikimedia API Etiquette](https://www.mediawiki.org/wiki/API:Etiquette) recommande un User-Agent informatif, des requêtes prudentes et des pauses après limitation; [Stack Exchange API](https://api.stackexchange.com/docs) applique quotas/backoff et déconseille le polling excessif; [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) fixe notamment le plafond public non authentifié; [OpenAlex API authentication](https://help.openalex.org/api/authentication/) permet les requêtes de base sans clé et réserve les quotas supérieurs aux clés; [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) fournit les métadonnées et le pool poli.
 
@@ -180,13 +187,15 @@ La nouvelle interface permet d’enregistrer explicitement des éléments class�
 
 **Limites de cette tranche :** la récupération contextuelle dans les prompts, les relations manipulables depuis l’interface, les permissions granulaires entre agents, les corrections avec historique de versions, les règles de rétention automatiques, la comparaison entre versions et l’évaluation de qualité reproductible restent à développer. La rétrogradation de `0001_griot_foundation` supprime les tables G.R.I.O.T./évaluation ajoutées; faire une sauvegarde SQLite avant toute rétrogradation après création de données dans ces tables. Aucune API payante supplémentaire n’est utilisée.
 
-## F.R.I.D.A.Y. VOICE — intégration hybride en cours
+## F.R.I.D.A.Y. VOICE — architecture multi-fournisseurs
 
 ### Déjà intégré
 
 - Google Cloud Speech-to-Text V2 via WebSocket/gRPC, avec flux microphone `fr-FR` ou `en-GB`, résultats intermédiaires et limites de 60 secondes / 10 Mio.
-- ElevenLabs Text-to-Speech via un proxy backend à diffusion progressive MP3. Les profils français et anglais britannique ont des ID distincts configurés côté serveur. Modèle par défaut : `eleven_v4_turbo`; `eleven_multilingual_v2` peut être sélectionné dans la configuration. La vitesse est réglable dans l’interface et la stabilité via `ELEVENLABS_STABILITY`.
-- Tests explicites : Google fait un appel authentifié de liste des recognizers; ElevenLabs vérifie l’authentification. Le bouton de test TTS génère également un vrai échantillon vocal.
+- Deepgram STT à partir des segments capturés, envoyés en une seule transcription REST après arrêt; durée et taille restent limitées.
+- ElevenLabs et Cartesia TTS via proxy audio MP3; Google Cloud TTS REST retourne le contenu audio décodé depuis Base64.
+- Identifiants de voix français et en-GB distincts, sélectionnés par le propriétaire. L’application ne déduit ni le genre ni l’accent d’un identifiant : vérifier les voix retenues pour la voix masculine française et l’anglais en-GB.
+- Tests explicites par fournisseur : ils vérifient l’authentification ou la connexion sans lancer tous les services automatiquement. Le bouton de test TTS produit un véritable échantillon.
 - Envoi de la transcription à l’endpoint de conversation A.T.L.A.S. CORE existant; texte reconnu modifiable avant envoi.
 - Conservation des transcriptions activée par défaut pour préserver le comportement actuel. Si elle est désactivée, les tours vocaux ne sont pas écrits dans SQLite; le message courant reste visible pendant la session et le contexte déjà persistant reste utilisable.
 - Aucun fichier audio n’est écrit sur disque. Les événements techniques enregistrés n’incluent ni audio, ni texte prononcé.
@@ -199,6 +208,7 @@ Les clés et identifiants de voix restent dans `backend/.env`; ils ne sont jamai
 ```env
 GOOGLE_CLOUD_PROJECT=
 GOOGLE_APPLICATION_CREDENTIALS=
+GOOGLE_STT_ENABLED=true
 GOOGLE_SPEECH_LOCATION=global
 GOOGLE_SPEECH_MODEL=chirp_3
 ELEVENLABS_API_KEY=
@@ -206,13 +216,24 @@ ELEVENLABS_VOICE_ID_FR=
 ELEVENLABS_VOICE_ID_EN_GB=
 ELEVENLABS_MODEL_ID=eleven_v4_turbo
 ELEVENLABS_STABILITY=0.55
+DEEPGRAM_STT_ENABLED=false
+DEEPGRAM_API_KEY=
+DEEPGRAM_STT_MODEL=
+GOOGLE_TTS_ENABLED=false
+GOOGLE_TTS_VOICE_FR_FR=
+GOOGLE_TTS_VOICE_EN_GB=
+CARTESIA_TTS_ENABLED=false
+CARTESIA_API_KEY=
+CARTESIA_TTS_MODEL=
+CARTESIA_VOICE_ID_FR_FR=
+CARTESIA_VOICE_ID_EN_GB=
 LOCAL_STT_ENABLED=false
 LOCAL_TTS_ENABLED=false
 ```
 
-Google requiert Speech-to-Text V2 activé et des Application Default Credentials ou un fichier de compte de service configuré par chemin. Choisir deux voix réellement adaptées à chaque langue dans ElevenLabs; aucun ID ni secret par défaut n’est fourni. Depuis F.R.I.D.A.Y. VOICE, tester chaque connexion puis effectuer un test vocal réel. Une configuration présente mais non testée est affichée comme « non testé », jamais « connecté ».
+Google requiert des Application Default Credentials ou un fichier de compte de service configuré par chemin; les services STT et TTS doivent être activés dans le projet cloud. Choisir un modèle Deepgram, un modèle Cartesia et des voix réellement disponibles auprès des services; aucun ID ni secret par défaut n’est fourni. Depuis F.R.I.D.A.Y. VOICE, tester chaque connexion puis effectuer un test vocal réel. Une configuration présente mais non testée est affichée comme « non testé », jamais « connecté ».
 
-En mode Cloud, l’audio du microphone est envoyé à Google et le texte des réponses est envoyé à ElevenLabs pour la synthèse. Le mode navigateur est distinct. Le backend local valide l’origine de ces routes et le marqueur de requête vocale; `run.py` l’attache à `127.0.0.1`. Ce mécanisme n’est pas une authentification de compte : ne pas exposer l’API sur le réseau.
+Le fournisseur STT/TTS est sélectionnable séparément dans l’interface. Deepgram n’émet pas de transcription intermédiaire : l’audio est transmis après l’arrêt. Le mode navigateur est distinct et le mode local reste indisponible. Le backend valide l’origine de ces routes et le marqueur de requête vocale; `run.py` l’attache à `127.0.0.1`. Ce mécanisme n’est pas une authentification de compte : ne pas exposer l’API sur le réseau.
 
 ### Limites actuelles — phases restantes
 
@@ -222,7 +243,7 @@ En mode Cloud, l’audio du microphone est envoyé à Google et le texte des ré
 - Aucun test de reconnaissance ne prétend réussir sans capture et transcription réelles. Un échec Cloud est affiché; le navigateur ne bascule pas automatiquement vers un autre fournisseur.
 - Le mode français est le défaut; en-GB reste sélectionnable. La voix de chaque langue doit être réellement configurée et testée.
 
-La dépendance backend ajoutée est `google-cloud-speech` (API V2); `httpx` déjà présent assure le proxy ElevenLabs. Les tests locaux vérifient les limites, la protection des routes et la confidentialité; ils ne remplacent pas des tests Cloud authentifiés.
+`google-cloud-speech` fournit le client STT V2 et Google Auth; `httpx` déjà présent assure les adaptateurs REST. Les tests locaux mockent les fournisseurs et vérifient les formats/flux; ils ne remplacent pas les tests Cloud authentifiés. Les services non configurés restent inactifs et ne sont pas comptés comme validés en direct.
 
 ## Socle de perception multimodale — première tranche image
 

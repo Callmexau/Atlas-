@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -69,7 +69,37 @@ def test_griot_migration_is_additive_idempotent_and_reversible():
     with Session(engine) as db:
         legacy = db.execute(select(MemoryItem)).scalar_one()
         assert (legacy.key, legacy.value) == ("legacy", "must remain")
-        assert db.execute(select(Message)).scalar_one().content == "Existing message"
+        assert db.execute(text("SELECT content FROM messages")).scalar_one() == "Existing message"
+    engine.dispose()
+
+
+def test_message_model_metadata_migration_preserves_existing_rows():
+    engine = _engine()
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE messages ("
+                "id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, "
+                "role VARCHAR(20) NOT NULL, content TEXT NOT NULL, "
+                "provider VARCHAR(50), mode VARCHAR(20), created_at DATETIME)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO messages "
+                "(id, conversation_id, role, content, provider, mode) "
+                "VALUES (1, 7, 'assistant', 'Persisted answer', 'groq', 'live')"
+            )
+        )
+
+    upgrade(engine)
+    with engine.connect() as connection:
+        columns = {column["name"] for column in inspect(connection).get_columns("messages")}
+        row = connection.execute(
+            text("SELECT content, provider, model FROM messages WHERE id = 1")
+        ).one()
+        assert "model" in columns
+        assert tuple(row) == ("Persisted answer", "groq", None)
     engine.dispose()
 
 

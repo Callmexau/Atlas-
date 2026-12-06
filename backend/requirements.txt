@@ -7,3 +7,5 @@ google-cloud-speech>=2.30,<3
 pytest==8.3.5
 python-chess==1.999
 python-multipart>=0.0.20,<0.1
+cryptography>=44,<52
+tzdata>=2024.2

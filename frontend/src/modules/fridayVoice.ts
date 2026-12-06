@@ -8,13 +8,14 @@ export interface StreamingRecognition {
   abort(): void
 }
 
-export function startGoogleSpeechStream(
+export function startSpeechStream(
   stream: MediaStream,
   language: 'fr-FR' | 'en-GB',
   onTranscript: (result: SpeechTranscript) => void,
   onStart: () => void,
   onError: (message: string) => void,
   onEnd: () => void,
+  provider: 'google' | 'deepgram' = 'google',
 ): StreamingRecognition {
   const mediaType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
     .find((candidate) => MediaRecorder.isTypeSupported(candidate))
@@ -25,6 +26,8 @@ export function startGoogleSpeechStream(
   const socketUrl = new URL('/api/voice/stt/stream', 'http://127.0.0.1:8000')
   socketUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   socketUrl.searchParams.set('language', language)
+  socketUrl.searchParams.set('provider', provider)
+  socketUrl.searchParams.set('media_type', mediaType.split(';', 1)[0])
   const socket = new WebSocket(socketUrl)
   let recorder: MediaRecorder | null = null
   let finalText = ''
@@ -88,7 +91,7 @@ export function startGoogleSpeechStream(
   }
 
   socket.onerror = () => {
-    onError('Le flux Google Speech-to-Text est indisponible. Vérifiez le backend et sa configuration.')
+    onError(`Le flux ${provider} Speech-to-Text est indisponible. Vérifiez le backend et sa configuration.`)
   }
 
   socket.onclose = (event) => {
@@ -121,6 +124,17 @@ export function startGoogleSpeechStream(
   }
 }
 
+export function startGoogleSpeechStream(
+  stream: MediaStream,
+  language: 'fr-FR' | 'en-GB',
+  onTranscript: (result: SpeechTranscript) => void,
+  onStart: () => void,
+  onError: (message: string) => void,
+  onEnd: () => void,
+): StreamingRecognition {
+  return startSpeechStream(stream, language, onTranscript, onStart, onError, onEnd, 'google')
+}
+
 export async function playElevenLabsStream(
   text: string,
   language: 'fr-FR' | 'en-GB',
@@ -128,6 +142,7 @@ export async function playElevenLabsStream(
   volume: number,
   signal: AbortSignal,
   onStart: () => void,
+  provider: 'elevenlabs' | 'google' | 'cartesia' = 'elevenlabs',
 ): Promise<void> {
   if (!('MediaSource' in window) || !MediaSource.isTypeSupported('audio/mpeg')) {
     throw new Error('Ce navigateur ne prend pas en charge la lecture audio progressive requise.')
@@ -141,7 +156,7 @@ export async function playElevenLabsStream(
       'Content-Type': 'application/json',
       'X-Atlas-Voice-Request': '1',
     },
-    body: JSON.stringify({ text, language, speed }),
+    body: JSON.stringify({ text, language, speed, provider }),
   })
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: 'Erreur de synthèse vocale.' }))

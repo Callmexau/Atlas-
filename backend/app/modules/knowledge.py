@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from ..config import Settings
+from ..config import Settings, is_qualified_model_id
 from ..sentinel import OperationCategory, sentinel
 
 
@@ -24,7 +24,7 @@ SOURCE_LABELS = {
     "openalex": "OpenAlex",
     "crossref": "Crossref",
     "official_docs": "Documentation officielle",
-    "web_search": "Recherche Web",
+    "web_search": "Recherche Web (Perplexity)",
 }
 
 SOURCE_DETAILS = {
@@ -34,7 +34,7 @@ SOURCE_DETAILS = {
     "openalex": "Métadonnées bibliographiques; aucun résumé intégral n’est redistribué.",
     "crossref": "Métadonnées bibliographiques et DOI.",
     "official_docs": "Connecteur dédié non encore implémenté.",
-    "web_search": "Aucun fournisseur de recherche Web n’est configuré.",
+    "web_search": "Recherche Web via Perplexity Agent API; activée uniquement avec clé, modèle et opt-in utilisateur.",
 }
 
 
@@ -85,6 +85,13 @@ class KnowledgeEvidence:
     author_url: str | None = None
     license: str | None = None
     cached: bool = False
+    classification: str = "external"
+
+
+@dataclass(frozen=True)
+class KnowledgeConnectorResult:
+    evidence: list[KnowledgeEvidence]
+    summary: str | None = None
 
 
 class KnowledgeConnector:
@@ -320,10 +327,119 @@ class CrossrefConnector(KnowledgeConnector):
         return results
 
 
+class PerplexityConnector(KnowledgeConnector):
+    source_id = "web_search"
+    endpoint = "https://api.perplexity.ai/v1/agent"
+
+    async def search(
+        self,
+        query: str,
+        settings: Settings,
+    ) -> KnowledgeConnectorResult:
+        if not is_qualified_model_id(settings.perplexity_model):
+            raise KnowledgeSourceError(
+                "PERPLEXITY_MODEL doit utiliser le format fournisseur/modèle."
+            )
+        model = settings.perplexity_model.strip()
+        data = await self.network.post_json(
+            self.source_id,
+            self.endpoint,
+            {
+                "model": model,
+                "input": query,
+                "tools": [{"type": "web_search", "max_results": 5}],
+                "instructions": (
+                    "Effectue une recherche Web avec web_search. Distingue les faits "
+                    "appuyés par les résultats des affirmations incertaines. Ne fournis "
+                    "pas de référence qui ne figure pas dans les résultats retournés."
+                ),
+                "max_output_tokens": 900,
+                "store": False,
+            },
+            settings,
+            headers={"Authorization": f"Bearer {settings.perplexity_api_key}"},
+        )
+        if data.get("status") != "completed":
+            raise KnowledgeSourceError("La recherche Web n’a pas abouti.")
+        summary = self._summary(data)
+        records = []
+        if isinstance(data.get("results"), list):
+            records.extend(data["results"])
+        for item in data.get("output", []):
+            if isinstance(item, dict) and item.get("type") == "search_results":
+                results = item.get("results")
+                if isinstance(results, list):
+                    records.extend(results)
+        if not records:
+            citations = data.get("citations")
+            if isinstance(citations, list):
+                records = [{"url": url} for url in citations if isinstance(url, str)]
+        evidence = []
+        seen_urls = set()
+        for item in records[:8]:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "")
+            if not self._valid_web_url(url) or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            title = str(item.get("title") or url)
+            snippet = _plain_text(str(item.get("snippet") or "")) or (
+                "Source citée par Perplexity; consulter la page pour vérifier son contenu."
+            )
+            evidence.append(
+                KnowledgeEvidence(
+                    citation_id="",
+                    source=self.source_id,
+                    title=title[:300],
+                    url=url,
+                    snippet=snippet[:1600],
+                    consulted_at=_utc_now(),
+                    published_at=str(item.get("date") or "") or None,
+                    license="Contenu tiers; consulter les conditions du site cité.",
+                )
+            )
+        return KnowledgeConnectorResult(evidence=evidence, summary=summary)
+
+    @staticmethod
+    def _valid_web_url(value: str) -> bool:
+        from urllib.parse import urlparse
+
+        if not value or len(value) > 2048:
+            return False
+        try:
+            parsed = urlparse(value)
+        except ValueError:
+            return False
+        return (
+            parsed.scheme in {"http", "https"}
+            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+        )
+
+    @staticmethod
+    def _summary(payload: dict[str, Any]) -> str | None:
+        parts = []
+        for item in payload.get("output", []):
+            if not isinstance(item, dict) or item.get("type") != "message":
+                continue
+            for content in item.get("content", []):
+                if (
+                    isinstance(content, dict)
+                    and content.get("type") in {"output_text", "text"}
+                    and isinstance(content.get("text"), str)
+                ):
+                    parts.append(content["text"])
+        value = "\n".join(part.strip() for part in parts if part.strip())
+        return value[:8000] or None
+
+
 class KnowledgeNetwork:
     CACHE_SECONDS = 900
     CACHE_MAX_ENTRIES = 128
     REQUEST_TIMEOUT_SECONDS = 8
+    MAX_RESPONSE_BYTES = 2_000_000
     MAX_QUERY_LENGTH = 300
     QUERY_STOP_WORDS = {
         "a", "an", "and", "are", "as", "at", "au", "aux", "avec", "brievement",
@@ -337,7 +453,7 @@ class KnowledgeNetwork:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._transport = transport
         self._cache: OrderedDict[
-            tuple[str, str], tuple[float, list[KnowledgeEvidence]]
+            tuple[str, str], tuple[float, list[KnowledgeEvidence], str | None]
         ] = OrderedDict()
         self._last_request: dict[str, float] = {}
         self._source_backoff: dict[str, float] = {}
@@ -350,8 +466,14 @@ class KnowledgeNetwork:
                 GitHubConnector(self),
                 OpenAlexConnector(self),
                 CrossrefConnector(self),
+                PerplexityConnector(self),
             )
         }
+
+    def clear_cache(self) -> None:
+        self._cache.clear()
+        self._source_backoff.pop("web_search", None)
+        self._last_request.pop("web_search", None)
 
     @staticmethod
     def _email(settings: Settings) -> str:
@@ -372,6 +494,36 @@ class KnowledgeNetwork:
         settings: Settings,
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        return await self._request_json(
+            source_id, "GET", url, settings, params=params, headers=headers
+        )
+
+    async def post_json(
+        self,
+        source_id: str,
+        url: str,
+        body: dict[str, Any],
+        settings: Settings,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return await self._request_json(
+            source_id, "POST", url, settings, body=body, headers=headers
+        )
+
+    async def _request_json(
+        self,
+        source_id: str,
+        method: str,
+        url: str,
+        settings: Settings,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        connector = self.connectors.get(source_id)
+        if connector is None or url != connector.endpoint:
+            raise KnowledgeSourceError("Destination de recherche non autorisée.")
         sentinel.authorize_or_raise(
             OperationCategory.EXTERNAL,
             actor="core",
@@ -392,27 +544,57 @@ class KnowledgeNetwork:
                     timeout=self.REQUEST_TIMEOUT_SECONDS,
                     transport=self._transport,
                     headers=request_headers,
+                    follow_redirects=False,
+                    trust_env=False,
                 ) as client:
-                    response = await client.get(url, params=params)
+                    async with client.stream(
+                        method, url, params=params, json=body
+                    ) as response:
+                        status_code = response.status_code
+                        response_headers = response.headers
+                        raw = b""
+                        if status_code < 400:
+                            content_length = response.headers.get("Content-Length")
+                            if content_length:
+                                try:
+                                    declared_size = int(content_length)
+                                except ValueError as exc:
+                                    raise KnowledgeSourceError(
+                                        "La source a renvoyé une taille invalide."
+                                    ) from exc
+                                if declared_size > self.MAX_RESPONSE_BYTES:
+                                    raise KnowledgeSourceError(
+                                        "La réponse de la source dépasse la taille autorisée."
+                                    )
+                            chunks = []
+                            total_size = 0
+                            async for chunk in response.aiter_bytes():
+                                total_size += len(chunk)
+                                if total_size > self.MAX_RESPONSE_BYTES:
+                                    raise KnowledgeSourceError(
+                                        "La réponse de la source dépasse la taille autorisée."
+                                    )
+                                chunks.append(chunk)
+                            raw = b"".join(chunks)
             except httpx.TimeoutException as exc:
                 raise KnowledgeSourceError("Délai dépassé.") from exc
             except httpx.RequestError as exc:
                 raise KnowledgeSourceError("Source inaccessible.") from exc
             finally:
                 self._last_request[source_id] = time.monotonic()
-        if response.status_code == 429:
-            retry_after = response.headers.get("Retry-After", "")
+        if status_code == 429:
+            retry_after = response_headers.get("Retry-After", "")
             try:
                 seconds = float(retry_after)
             except ValueError:
                 seconds = 60
             self.set_backoff(source_id, max(1, min(seconds, 3600)))
             raise KnowledgeSourceError("Limite de requêtes atteinte; la source est temporairement suspendue.")
-        if response.status_code >= 400:
-            raise KnowledgeSourceError(f"Réponse HTTP {response.status_code}.")
+        if not 200 <= status_code < 300:
+            raise KnowledgeSourceError(f"Réponse HTTP {status_code}.")
         try:
-            payload = response.json()
-        except (json.JSONDecodeError, ValueError) as exc:
+            payload = json.loads(raw)
+        except (json.JSONDecodeError, ValueError, UnicodeDecodeError) as exc:
             raise KnowledgeSourceError("La source a renvoyé un JSON invalide.") from exc
         if not isinstance(payload, dict):
             raise KnowledgeSourceError("Réponse source invalide.")
@@ -441,7 +623,10 @@ class KnowledgeNetwork:
             "aujourd'hui", "actuel", "actualité", "récent", "dernière nouvelle",
             "latest", "today", "news",
         )
-        if any(term in normalized for term in current_terms):
+        is_current = any(term in normalized for term in current_terms)
+        if is_current and any(term in normalized for term in science_terms):
+            return ["web_search", "openalex", "crossref"]
+        if is_current:
             return ["web_search"]
         if any(term in normalized for term in science_terms):
             return ["openalex", "crossref"]
@@ -468,6 +653,12 @@ class KnowledgeNetwork:
 
     @staticmethod
     def _enabled(settings: Settings, source_id: str) -> bool:
+        if source_id == "web_search":
+            return bool(
+                settings.perplexity_enabled
+                and settings.perplexity_api_key
+                and is_qualified_model_id(settings.perplexity_model)
+            )
         setting_name = f"knowledge_{source_id}_enabled"
         return bool(getattr(settings, setting_name, False))
 
@@ -494,11 +685,23 @@ class KnowledgeNetwork:
 
     async def _search_source(
         self, source_id: str, query: str, settings: Settings
-    ) -> tuple[list[KnowledgeEvidence], str, str]:
+    ) -> tuple[list[KnowledgeEvidence], str, str, str | None]:
         if source_id not in self.connectors:
-            return [], "unavailable", SOURCE_DETAILS[source_id]
+            return [], "unavailable", SOURCE_DETAILS[source_id], None
+        if (
+            source_id == "web_search"
+            and settings.perplexity_enabled
+            and settings.perplexity_api_key
+            and not is_qualified_model_id(settings.perplexity_model)
+        ):
+            return (
+                [],
+                "configuration_required",
+                "PERPLEXITY_MODEL doit utiliser le format fournisseur/modèle.",
+                None,
+            )
         if not self._enabled(settings, source_id):
-            return [], "disabled", "Source désactivée dans la configuration."
+            return [], "disabled", "Source désactivée dans la configuration.", None
         cache_key = (source_id, query.casefold())
         cached = self._cache.get(cache_key)
         if cached and time.monotonic() - cached[0] < self.CACHE_SECONDS:
@@ -507,23 +710,33 @@ class KnowledgeNetwork:
                 [replace(item, consulted_at=_utc_now(), cached=True) for item in cached[1]],
                 "cached",
                 "Résultats servis depuis le cache local temporaire.",
+                cached[2],
             )
         try:
-            results = await self.connectors[source_id].search(query, settings)
+            connector_result = await self.connectors[source_id].search(query, settings)
         except KnowledgeSourceError as exc:
-            return [], "error", str(exc)
+            return [], "error", str(exc), None
         except (KeyError, TypeError, ValueError, IndexError):
-            return [], "error", "La réponse de la source ne respecte pas le format attendu."
+            return [], "error", "La réponse de la source ne respecte pas le format attendu.", None
+        if isinstance(connector_result, KnowledgeConnectorResult):
+            results = connector_result.evidence
+            summary = connector_result.summary
+        else:
+            results = connector_result
+            summary = None
         evidence = [
             replace(item, citation_id=f"K{index}")
             for index, item in enumerate(results, start=1)
         ]
-        self._cache[cache_key] = (time.monotonic(), evidence)
+        self._cache[cache_key] = (time.monotonic(), evidence, summary)
         self._cache.move_to_end(cache_key)
         while len(self._cache) > self.CACHE_MAX_ENTRIES:
             self._cache.popitem(last=False)
-        return evidence, "available" if evidence else "no_results", (
-            "Résultats reçus de la source." if evidence else "Aucun résultat trouvé."
+        return (
+            evidence,
+            "available" if evidence else "no_results",
+            "Résultats reçus de la source." if evidence else "Aucun résultat trouvé.",
+            summary,
         )
 
     async def search(
@@ -541,11 +754,28 @@ class KnowledgeNetwork:
                 "enabled": False,
                 "evidence": [],
                 "sources": [],
+                "web_summary": None,
+                "layers": {
+                    "internal_context": "Conversation et mémoire internes, si fournies.",
+                    "web_results": "Aucun résultat externe renvoyé.",
+                    "uncertainties": [],
+                },
                 "detail": "Recherche externe non activée pour cette requête.",
             }
         bounded_query = " ".join(query.split())[: self.MAX_QUERY_LENGTH]
         if not bounded_query:
-            return {"enabled": True, "evidence": [], "sources": [], "detail": "Requête vide."}
+            return {
+                "enabled": True,
+                "evidence": [],
+                "sources": [],
+                "web_summary": None,
+                "layers": {
+                    "internal_context": "Conversation et mémoire internes, si fournies.",
+                    "web_results": "Aucun résultat externe renvoyé.",
+                    "uncertainties": [],
+                },
+                "detail": "Requête vide.",
+            }
         selected = self.select_sources(bounded_query)
         search_terms = self._search_terms(bounded_query)
         outcomes = await asyncio.gather(
@@ -553,8 +783,11 @@ class KnowledgeNetwork:
         )
         evidence: list[KnowledgeEvidence] = []
         sources = []
-        for source_id, (items, state, detail) in zip(selected, outcomes):
+        web_summary = None
+        for source_id, (items, state, detail, summary) in zip(selected, outcomes):
             evidence.extend(items)
+            if source_id == "web_search":
+                web_summary = summary
             sources.append(
                 {
                     "id": source_id,
@@ -581,6 +814,23 @@ class KnowledgeNetwork:
             "enabled": True,
             "evidence": [asdict(item) for item in evidence],
             "sources": sources,
+            "web_summary": web_summary,
+            "layers": {
+                "internal_context": (
+                    "Conversation et mémoire internes, si fournies; elles ne sont pas "
+                    "des sources Web indépendantes."
+                ),
+                "web_results": (
+                    "Les éléments externes cités sont listés dans le champ evidence."
+                    if evidence
+                    else "Aucun résultat externe renvoyé."
+                ),
+                "uncertainties": [
+                    "Les synthèses de fournisseurs et les résultats Web peuvent être "
+                    "incomplets; les affirmations non étayées par les citations "
+                    "restent incertaines."
+                ],
+            },
             "detail": "Résultats externes non fiables par défaut; citations à vérifier.",
         }
 

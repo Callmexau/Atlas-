@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from enum import Enum
 from threading import RLock
 from typing import Callable, TypeVar
 
 from .config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 class OperationCategory(str, Enum):
@@ -127,8 +130,12 @@ class Sentinel:
                         else:
                             active = row.emergency_stop
                 self._emergency_stop = active
-            except Exception:
+            except Exception as exc:
                 self._emergency_stop = True
+                logger.error(
+                    "SENTINEL could not read persisted state (%s); emergency stop is active.",
+                    type(exc).__name__,
+                )
         if self._emergency_stop:
             callbacks = []
             with self._lock:
@@ -224,6 +231,17 @@ class Sentinel:
             return OperationCategory.SENTINEL_CONTROL
         if path.startswith("/api/recovery/"):
             return OperationCategory.RECOVERY_CONTROL
+        if (
+            method == "DELETE"
+            and path.startswith("/api/desktop/permissions/")
+        ) or (
+            method == "POST"
+            and path.startswith("/api/desktop/actions/")
+            and path.endswith("/cancel")
+        ):
+            return OperationCategory.RECOVERY_CONTROL
+        if method in {"GET", "HEAD"} and path.startswith("/api/desktop/"):
+            return OperationCategory.READ_ONLY
         if path == "/api/providers":
             return OperationCategory.EXTERNAL
         if path.startswith("/api/voice/providers/"):
@@ -248,6 +266,15 @@ class Sentinel:
                 "/api/auth/session",
                 "/api/identity",
                 "/api/knowledge/status",
+                "/api/calendar/status",
+                "/api/calendar/events",
+                "/api/calendar/actions",
+                "/api/calendar/oauth/callback",
+                "/api/tools",
+                "/api/weather/forecast",
+                "/api/weather/alerts",
+                "/api/tasks",
+                "/api/notifications",
                 "/api/status",
                 "/api/voice/status",
                 "/api/conversations",
@@ -263,6 +290,10 @@ class Sentinel:
             }
             or path.startswith("/api/conversations/") and path.endswith("/messages")
             or path.startswith("/api/strategy/analyses/")
+            or path.startswith("/api/calendar/actions/")
+            or path.startswith("/api/weather/alerts/")
+            or path.startswith("/api/tasks/")
+            or path.startswith("/api/notifications/")
         ):
             return OperationCategory.READ_ONLY
 

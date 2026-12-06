@@ -1,0 +1,1989 @@
+html,
+body,
+#root {
+  color: var(--atlas-text);
+  background: var(--atlas-bg);
+  transition: background-color var(--atlas-motion-standard) ease, color var(--atlas-motion-standard) ease;
+}
+
+.atlas-shell {
+  background: var(--atlas-bg);
+  color: var(--atlas-text);
+  transition: background-color var(--atlas-motion-standard) ease, color var(--atlas-motion-standard) ease;
+}
+
+.atlas-shell button {
+  transition: background-color var(--atlas-motion-standard) ease, color var(--atlas-motion-standard) ease, border-color var(--atlas-motion-standard) ease, box-shadow var(--atlas-motion-standard) ease, transform var(--atlas-motion-fast) ease;
+}
+
+.sidebar,
+.conversation-pane,
+.topbar {
+  background: var(--atlas-surface);
+  border-color: var(--atlas-border);
+}
+
+.topbar {
+  background: color-mix(in srgb, var(--atlas-surface) 94%, transparent);
+}
+
+.sidebar nav button,
+.conversation-row button:first-child,
+.system-state,
+.top-settings,
+.page-view,
+.page-view p,
+.game-panel p,
+.planner-form label {
+  color: var(--atlas-text-secondary);
+}
+
+.sidebar nav button:hover,
+.sidebar nav button.active,
+.conversation-row.active {
+  color: var(--atlas-text);
+  background: color-mix(in srgb, var(--atlas-cyan) 12%, var(--atlas-surface));
+}
+
+.sidebar-status,
+.brand span,
+.nav-index,
+.message-label,
+.empty-copy,
+.page-view header span {
+  color: var(--atlas-text-muted);
+}
+
+.brand-core,
+.state-dot.processing {
+  color: var(--atlas-cyan);
+  border-color: var(--atlas-border-strong);
+}
+
+.page-view header h1,
+.page-view h1,
+.page-view h2,
+.page-view h3 {
+  color: var(--atlas-text);
+}
+
+.memory-grid article,
+.provider-grid article,
+.settings-grid article,
+.control-grid article,
+.game-panel,
+.game-chat,
+.saved-games,
+.unavailable-card,
+.planner-card,
+.strategy-result,
+.voice-grid article,
+.recovery-grid article,
+.recovery-journal,
+.evaluation-list article,
+.council-capabilities article,
+.council-agent,
+.council-review,
+.council-synthesis,
+.council-knowledge,
+.planner-item {
+  background: var(--atlas-surface);
+  border-color: var(--atlas-border);
+  color: var(--atlas-text);
+  box-shadow: var(--atlas-shadow);
+  transition: background-color var(--atlas-motion-standard) ease, color var(--atlas-motion-standard) ease, border-color var(--atlas-motion-standard) ease;
+}
+
+.memory-grid h2,
+.provider-grid h2,
+.settings-grid h2,
+.control-grid h2,
+.game-panel h2,
+.game-panel h3,
+.game-chat h2,
+.planner-card h2,
+.planner-item,
+.council-capabilities h2,
+.council-agent-heading h3 {
+  color: var(--atlas-text);
+}
+
+.memory-grid p,
+.provider-grid p,
+.settings-grid p,
+.voice-grid article p,
+.recovery-grid p,
+.council-intro,
+.council-capabilities p,
+.council-agent p,
+.council-selection,
+.council-source-state,
+.planner-muted {
+  color: var(--atlas-text-secondary);
+}
+
+.atlas-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.atlas-shell textarea,
+.atlas-shell select,
+.strategy-form input,
+.strategy-form textarea,
+.griot-form input,
+.griot-form select,
+.griot-form textarea,
+.planner-form input,
+.planner-form select,
+.planner-calendar-controls select {
+  border-color: var(--atlas-border-strong);
+  background: var(--atlas-surface-raised);
+  color: var(--atlas-text);
+}
+
+.atlas-shell input::placeholder,
+.atlas-shell textarea::placeholder {
+  color: var(--atlas-text-muted);
+  opacity: 1;
+}
+
+.atlas-shell button:not(.chess-board button):not(.draught-board button):not(.tic-tac-toe-board button):not(.connect-columns button),
+.planner-form button,
+.planner-calendar-controls button,
+.planner-item button {
+  border-color: var(--atlas-border-strong);
+}
+
+.atlas-shell button:focus-visible,
+.atlas-shell input:focus-visible,
+.atlas-shell textarea:focus-visible,
+.atlas-shell select:focus-visible {
+  outline-color: var(--atlas-focus);
+}
+
+.new-conversation,
+.conversation-row.active,
+.composer,
+.game-tabs button,
+.saved-games button,
+.move-history span,
+.game-chat-input input,
+.planner-form button,
+.planner-calendar-controls button,
+.planner-item button,
+.calendar-confirmation button {
+  background: var(--atlas-surface-raised);
+  color: var(--atlas-text);
+  border-color: var(--atlas-border);
+}
+
+.composer {
+  box-shadow: var(--atlas-shadow);
+}
+
+.composer:focus-within {
+  border-color: var(--atlas-cyan);
+}
+
+.message {
+  border-color: var(--atlas-border);
+}
+
+.message p {
+  color: var(--atlas-text-secondary);
+}
+
+.message.user p {
+  color: var(--atlas-text);
+}
+
+.message.user {
+  border-radius: var(--atlas-radius-md);
+}
+
+.message.assistant p,
+.message.atlas p {
+  color: var(--atlas-text);
+}
+
+.icon-button,
+.game-tabs button.active,
+.connect-columns button,
+.tic-tac-toe-board button,
+.game-panel button,
+.jump-to-latest {
+  color: var(--atlas-cyan);
+  border-color: var(--atlas-border-strong);
+}
+
+.composer .send-button,
+.game-preference-mode > button:hover,
+.planner-form button:hover,
+.planner-calendar-controls button:hover {
+  background: var(--atlas-accent);
+  color: #fff;
+}
+
+.page-view header span {
+  color: var(--atlas-cyan);
+}
+
+.provider-status.connected,
+.council-state.configured,
+.council-state.completed {
+  color: var(--atlas-success);
+}
+
+.council-state.failed,
+.council-state.cancelled,
+.council-task-error,
+.danger-button {
+  color: var(--atlas-danger);
+}
+
+.council-state.running,
+.processing-line {
+  color: var(--atlas-cyan);
+}
+
+.emergency-button,
+.error-banner,
+.council-error,
+.planner-error {
+  color: var(--atlas-danger);
+  border-color: color-mix(in srgb, var(--atlas-danger) 38%, var(--atlas-border));
+  background: color-mix(in srgb, var(--atlas-danger) 8%, var(--atlas-surface));
+  box-shadow: none;
+}
+
+.chess-board,
+.draught-board,
+.connect-four-board,
+.tic-tac-toe-board {
+  border-color: var(--atlas-border-strong);
+}
+
+.chess-board button.light,
+.draught-board button.light {
+  background: #d7dce0;
+  color: #263039;
+}
+
+.chess-board button.dark,
+.draught-board button.dark {
+  background: #52616b;
+  color: #f7f8f9;
+}
+
+.chess-board button.selected,
+.draught-board button.selected,
+.draught-board button.legal-target {
+  box-shadow: inset 0 0 0 3px var(--atlas-cyan);
+}
+
+.connect-four-board {
+  background: color-mix(in srgb, var(--atlas-accent) 15%, var(--atlas-surface-soft));
+}
+
+.connect-cell {
+  background: color-mix(in srgb, var(--atlas-bg) 65%, var(--atlas-surface));
+  box-shadow: inset 0 1px 5px rgb(25 38 50 / 12%);
+}
+
+.connect-cell span {
+  background: var(--atlas-surface-raised);
+}
+
+.tic-tac-toe-board button {
+  background: var(--atlas-surface-raised);
+}
+
+.game-chat-message {
+  color: var(--atlas-text-secondary);
+  border-color: var(--atlas-border);
+}
+
+.game-chat-message strong,
+.page-heading > span,
+.planner-success {
+  color: var(--atlas-cyan);
+}
+
+.planner-success {
+  color: var(--atlas-success);
+}
+
+.game-statistics span,
+.game-preferences > p {
+  color: var(--atlas-text-muted);
+}
+
+.game-statistics strong,
+.game-preference-mode label,
+.saved-games summary {
+  color: var(--atlas-text-secondary);
+}
+
+.auth-shell {
+  background: var(--atlas-bg);
+  color: var(--atlas-text);
+}
+
+.auth-card {
+  background: var(--atlas-surface);
+  color: var(--atlas-text);
+  border-color: var(--atlas-border);
+  box-shadow: var(--atlas-shadow);
+}
+
+.auth-card h1 {
+  color: var(--atlas-text);
+}
+
+.auth-card p {
+  color: var(--atlas-text-secondary);
+}
+
+html[data-theme="light"] .auth-card code,
+html[data-theme="light"] .auth-card input {
+  background: var(--atlas-surface-raised);
+  color: var(--atlas-text);
+}
+
+html[data-theme="light"] .auth-card form button,
+html[data-theme="light"] .page-view button:not(.icon-button):not(.danger-button):not(.chess-board button):not(.draught-board button):not(.tic-tac-toe-board button):not(.connect-columns button),
+html[data-theme="light"] .strategy-form button,
+html[data-theme="light"] .memory-form button,
+html[data-theme="light"] .griot-form button,
+html[data-theme="light"] .game-panel button,
+html[data-theme="light"] .game-chat-input button,
+html[data-theme="light"] .connect-columns button,
+html[data-theme="light"] .tic-tac-toe-board button,
+html[data-theme="light"] .recovery-grid button,
+html[data-theme="light"] .recovery-journal button,
+html[data-theme="light"] .provider-grid button,
+html[data-theme="light"] .planner-form button,
+html[data-theme="light"] .planner-calendar-controls button,
+html[data-theme="light"] .planner-item button,
+html[data-theme="light"] .saved-games button {
+  border-color: var(--atlas-border-strong);
+  background: var(--atlas-surface-raised);
+  color: var(--atlas-accent);
+  box-shadow: none;
+}
+
+html[data-theme="light"] .page-view p,
+html[data-theme="light"] .page-view label,
+html[data-theme="light"] .page-view small,
+html[data-theme="light"] .page-view time,
+html[data-theme="light"] .page-view summary,
+html[data-theme="light"] .page-view pre,
+html[data-theme="light"] .page-view li,
+html[data-theme="light"] .page-view .memory-notice,
+html[data-theme="light"] .page-view .recovery-intro,
+html[data-theme="light"] .page-view .recovery-commands,
+html[data-theme="light"] .page-view .council-selection,
+html[data-theme="light"] .page-view .council-source-state {
+  color: var(--atlas-text-secondary);
+}
+
+html[data-theme="light"] .page-view a {
+  color: var(--atlas-accent);
+}
+
+html[data-theme="light"] .atlas-shell .icon-button,
+html[data-theme="light"] .atlas-shell .jump-to-latest {
+  border-color: var(--atlas-border-strong) !important;
+  background: var(--atlas-surface) !important;
+  color: var(--atlas-accent) !important;
+}
+
+html[data-theme="light"] .atlas-shell .composer .send-button {
+  border-color: transparent !important;
+  background: var(--atlas-accent) !important;
+  color: #fff !important;
+}
+
+html[data-theme="light"] .message-label,
+html[data-theme="light"] .message.user .message-label {
+  color: var(--atlas-text-muted);
+}
+
+html[data-theme="light"] .atlas-shell .message.user {
+  padding: 14px 16px;
+  background: var(--atlas-surface-soft);
+}
+
+html[data-theme="light"] .atlas-shell .message.assistant,
+html[data-theme="light"] .atlas-shell .message.atlas {
+  padding: 14px 16px;
+  border: 1px solid var(--atlas-border);
+  border-radius: var(--atlas-radius-md);
+  background: var(--atlas-surface);
+}
+
+html[data-theme="light"] .game-preferences,
+html[data-theme="light"] .planner-view,
+html[data-theme="light"] .voice-settings,
+html[data-theme="light"] .strategy-layout {
+  color: var(--atlas-text);
+}
+
+html[data-theme="light"] .game-preferences {
+  border-color: var(--atlas-border);
+  background: var(--atlas-surface);
+}
+
+html[data-theme="light"] .game-preference-mode > button {
+  background: color-mix(in srgb, var(--atlas-danger) 7%, var(--atlas-surface));
+  color: var(--atlas-danger);
+}
+
+html[data-theme="light"] .game-preference-mode > button:hover {
+  background: color-mix(in srgb, var(--atlas-danger) 14%, var(--atlas-surface));
+  color: var(--atlas-danger);
+}
+
+html[data-theme="light"] .game-tabs button.active {
+  border-color: var(--atlas-cyan);
+  background: color-mix(in srgb, var(--atlas-cyan) 10%, var(--atlas-surface));
+  color: var(--atlas-accent);
+}
+
+html[data-theme="light"] .game-panel p strong {
+  color: var(--atlas-text);
+}
+
+html[data-theme="light"] .page-view button:hover:not(:disabled) {
+  border-color: var(--atlas-accent);
+  background: color-mix(in srgb, var(--atlas-accent) 8%, var(--atlas-surface));
+  color: var(--atlas-accent-hover);
+}
+
+html[data-theme="light"] .connect-columns button:hover:not(:disabled),
+html[data-theme="light"] .game-panel button:hover:not(:disabled),
+html[data-theme="light"] .recovery-grid button:hover,
+html[data-theme="light"] .recovery-journal button:hover,
+html[data-theme="light"] .provider-grid button:hover {
+  border-color: var(--atlas-accent);
+  background: color-mix(in srgb, var(--atlas-accent) 9%, var(--atlas-surface));
+  color: var(--atlas-accent-hover);
+}
+
+html[data-theme="light"] .planner-item.completed > label span,
+html[data-theme="light"] .planner-item small {
+  color: var(--atlas-text-muted);
+}
+
+html[data-theme="light"] .council-agent pre,
+html[data-theme="light"] .council-review pre,
+html[data-theme="light"] .council-synthesis pre,
+html[data-theme="light"] .strategy-result pre {
+  color: var(--atlas-text-secondary);
+}
+
+html[data-theme="light"] .council-evidence {
+  border-color: var(--atlas-border);
+  background: var(--atlas-surface-raised);
+}
+
+html[data-theme="light"] .council-evidence a,
+html[data-theme="light"] .council-evidence p,
+html[data-theme="light"] .council-evidence small {
+  color: var(--atlas-text-secondary);
+}
+
+html[data-theme="light"] .provider-status,
+html[data-theme="light"] .council-state {
+  border-color: var(--atlas-border-strong);
+  color: var(--atlas-text-secondary);
+}
+
+html[data-theme="light"] .emergency-button {
+  background: color-mix(in srgb, var(--atlas-danger) 7%, var(--atlas-surface));
+}
+
+html[data-theme="light"] .error-banner,
+html[data-theme="light"] .council-error {
+  background: color-mix(in srgb, var(--atlas-danger) 7%, var(--atlas-surface));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html,
+  body,
+  #root,
+  .atlas-shell {
+    transition: none;
+  }
+}
+
+.auth-shell {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  transition: background-color var(--atlas-motion-standard) ease, color var(--atlas-motion-standard) ease;
+}
+
+.auth-theme-toggle {
+  position: absolute;
+  top: max(18px, env(safe-area-inset-top));
+  right: max(18px, env(safe-area-inset-right));
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--atlas-border);
+  border-radius: 50%;
+  background: var(--atlas-surface);
+  color: var(--atlas-cyan);
+  cursor: pointer;
+  transition: background-color var(--atlas-motion-standard) ease, color var(--atlas-motion-standard) ease, border-color var(--atlas-motion-standard) ease, transform var(--atlas-motion-fast) ease;
+}
+
+.auth-theme-toggle:hover {
+  border-color: var(--atlas-border-strong);
+  background: var(--atlas-surface-raised);
+  transform: rotate(12deg);
+}
+
+.auth-theme-toggle:focus-visible {
+  outline: 2px solid var(--atlas-focus);
+  outline-offset: 3px;
+}
+
+.auth-card {
+  position: relative;
+  align-items: center;
+  transition: background-color var(--atlas-motion-standard) ease, color var(--atlas-motion-standard) ease, border-color var(--atlas-motion-standard) ease, box-shadow var(--atlas-motion-standard) ease;
+}
+
+.auth-card form {
+  width: 100%;
+}
+
+.auth-card .auth-retry {
+  min-height: 44px;
+  border: 1px solid var(--atlas-border-strong);
+  border-radius: 4px;
+  background: var(--atlas-surface-raised);
+  color: var(--atlas-cyan);
+  font-size: 10px;
+  letter-spacing: 1.2px;
+  cursor: pointer;
+}
+
+.auth-card .auth-retry:hover {
+  border-color: var(--atlas-focus);
+  background: color-mix(in srgb, var(--atlas-cyan) 8%, var(--atlas-surface-raised));
+}
+
+.auth-brand-name {
+  color: var(--atlas-text);
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: 5px;
+  opacity: 0;
+  animation: auth-name-reveal .55s .16s ease-out forwards;
+}
+
+.auth-presence {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 2px;
+  color: var(--atlas-cyan);
+  animation: auth-presence-reveal .65s cubic-bezier(.2,.8,.2,1) both;
+}
+
+.auth-presence-core {
+  position: relative;
+  z-index: 1;
+  width: 50px;
+  height: 50px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--atlas-border-strong);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--atlas-cyan) 7%, var(--atlas-surface));
+  box-shadow: 0 0 28px color-mix(in srgb, var(--atlas-cyan) 18%, transparent), inset 0 0 18px color-mix(in srgb, var(--atlas-cyan) 10%, transparent);
+  color: var(--atlas-text);
+  font-size: 21px;
+  font-weight: 300;
+  transition: background-color var(--atlas-motion-standard) ease, color var(--atlas-motion-standard) ease, border-color var(--atlas-motion-standard) ease, box-shadow var(--atlas-motion-standard) ease;
+}
+
+.auth-presence-rings {
+  position: absolute;
+  inset: 3px;
+  border: 1px solid color-mix(in srgb, var(--atlas-cyan) 30%, transparent);
+  border-radius: 50%;
+}
+
+.auth-presence-rings i {
+  position: absolute;
+  inset: -8px;
+  border: 1px solid color-mix(in srgb, var(--atlas-cyan) 15%, transparent);
+  border-radius: 50%;
+  border-bottom-color: transparent;
+  animation: auth-presence-orbit 7s linear infinite;
+}
+
+.auth-presence-rings i:nth-child(2) {
+  inset: 10px;
+  border-color: color-mix(in srgb, var(--atlas-cyan) 23%, transparent);
+  border-top-color: transparent;
+  animation-direction: reverse;
+  animation-duration: 5s;
+}
+
+.auth-presence-rings i:nth-child(3) {
+  inset: -3px;
+  border-style: dotted;
+  border-color: color-mix(in srgb, var(--atlas-accent) 24%, transparent);
+  animation-duration: 11s;
+}
+
+.auth-presence.is-connecting .auth-presence-core {
+  animation: auth-presence-breathe 2.2s ease-in-out infinite alternate;
+}
+
+.auth-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--atlas-text-muted);
+  font-size: 10px;
+  letter-spacing: .5px;
+}
+
+.auth-activity-indicator {
+  width: 12px;
+  height: 12px;
+  border: 1px solid color-mix(in srgb, var(--atlas-cyan) 35%, transparent);
+  border-top-color: var(--atlas-cyan);
+  border-radius: 50%;
+  animation: auth-presence-orbit .8s linear infinite;
+}
+
+.auth-card form button[type="submit"]:disabled {
+  opacity: .7;
+  cursor: progress;
+}
+
+.auth-card-error-state {
+  animation: auth-error-feedback .3s ease-out;
+}
+
+.auth-success-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: color-mix(in srgb, var(--atlas-bg) 92%, transparent);
+  color: var(--atlas-text);
+  backdrop-filter: blur(12px);
+  animation: auth-success-exit .72s ease-in-out forwards;
+  pointer-events: none;
+}
+
+.auth-success-overlay .auth-presence {
+  width: 110px;
+  height: 110px;
+}
+
+.auth-success-overlay .auth-presence-core {
+  width: 62px;
+  height: 62px;
+  font-size: 25px;
+}
+
+.auth-success-overlay strong {
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: 5px;
+}
+
+.auth-success-overlay > span {
+  color: var(--atlas-text-secondary);
+  font-size: 11px;
+}
+
+.emergency-button {
+  width: 44px;
+  min-width: 44px;
+  max-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--atlas-danger) 42%, var(--atlas-border));
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--atlas-danger) 8%, var(--atlas-surface));
+  color: var(--atlas-danger);
+  box-shadow: none;
+}
+
+.emergency-button::before {
+  display: none;
+}
+
+.emergency-button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--atlas-danger) 68%, var(--atlas-border));
+  background: color-mix(in srgb, var(--atlas-danger) 15%, var(--atlas-surface));
+  color: var(--atlas-danger);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--atlas-danger) 15%, transparent);
+  transform: scale(1.04);
+}
+
+.emergency-button[data-state="checking"] {
+  color: var(--atlas-text-muted);
+}
+
+.emergency-button[data-state="active"] {
+  border-color: var(--atlas-danger);
+  background: color-mix(in srgb, var(--atlas-danger) 18%, var(--atlas-surface));
+  color: var(--atlas-danger);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--atlas-danger) 20%, transparent);
+}
+
+.emergency-button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.topbar .theme-toggle {
+  color: var(--atlas-cyan);
+}
+
+.sentinel-toggle-button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+}
+
+@keyframes auth-presence-orbit {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes auth-presence-reveal {
+  from { opacity: 0; transform: scale(.78); filter: blur(5px); }
+  to { opacity: 1; transform: scale(1); filter: blur(0); }
+}
+
+@keyframes auth-presence-breathe {
+  from { transform: scale(.97); box-shadow: 0 0 20px color-mix(in srgb, var(--atlas-cyan) 12%, transparent); }
+  to { transform: scale(1.04); box-shadow: 0 0 34px color-mix(in srgb, var(--atlas-cyan) 28%, transparent); }
+}
+
+@keyframes auth-name-reveal {
+  from { opacity: 0; transform: translateY(5px); letter-spacing: 8px; }
+  to { opacity: 1; transform: translateY(0); letter-spacing: 5px; }
+}
+
+@keyframes auth-error-feedback {
+  25% { transform: translateX(-3px); }
+  75% { transform: translateX(3px); }
+}
+
+@keyframes auth-success-exit {
+  0%, 62% { opacity: 1; }
+  100% { opacity: 0; visibility: hidden; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-presence,
+  .auth-presence-rings i,
+  .auth-presence.is-connecting .auth-presence-core,
+  .auth-activity-indicator,
+  .auth-brand-name,
+  .auth-card-error-state,
+  .auth-success-overlay {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+
+  .auth-success-overlay {
+    animation: auth-success-exit .25s ease-out forwards;
+  }
+}
+
+html[data-theme="light"] .auth-theme-toggle {
+  border-color: var(--atlas-border-strong);
+  background: var(--atlas-surface);
+  color: var(--atlas-accent);
+}
+
+html[data-theme="light"] .emergency-button {
+  border-color: color-mix(in srgb, var(--atlas-danger) 48%, var(--atlas-border));
+  background: color-mix(in srgb, var(--atlas-danger) 7%, var(--atlas-surface));
+  color: var(--atlas-danger);
+}
+
+html[data-theme="light"] .emergency-button[data-state="active"] {
+  background: color-mix(in srgb, var(--atlas-danger) 15%, var(--atlas-surface));
+}
+
+.auth-card {
+  width: min(460px, 100%);
+  gap: 22px;
+  padding: clamp(28px, 4vw, 36px);
+  border-radius: 16px;
+}
+
+.auth-card h1 {
+  font-size: clamp(22px, 2.4vw, 25px);
+}
+
+.auth-card > span {
+  font-size: 12px;
+}
+
+.auth-brand-name {
+  font-size: 20px;
+}
+
+.auth-presence {
+  width: 104px;
+  height: 104px;
+}
+
+.auth-presence-core {
+  width: 60px;
+  height: 60px;
+  font-size: 24px;
+}
+
+.auth-card input {
+  height: 50px;
+  font-size: 18px;
+}
+
+.auth-card form .auth-password-toggle {
+  height: 50px;
+  min-width: 50px;
+  padding: 0 12px;
+}
+
+.auth-card form button[type="submit"],
+.auth-card .auth-retry {
+  min-height: 50px;
+  font-size: 13px;
+}
+
+@media (max-width: 600px) {
+  .auth-card {
+    gap: 18px;
+    padding: 26px 22px;
+  }
+
+  .auth-presence {
+    width: 88px;
+    height: 88px;
+  }
+
+  .auth-presence-core {
+    width: 52px;
+    height: 52px;
+    font-size: 21px;
+  }
+}
+
+.atlas-shell {
+  grid-template-columns: 320px 1fr;
+}
+
+.sidebar {
+  padding: 26px 18px 18px;
+}
+
+.brand {
+  height: 78px;
+  gap: 14px;
+  padding: 0 12px 18px;
+}
+
+.brand-core {
+  width: 52px;
+  height: 52px;
+  font-size: 20px;
+}
+
+.brand strong {
+  font-size: 18px;
+}
+
+.brand span {
+  font-size: 10px;
+}
+
+.sidebar nav {
+  padding-top: 20px;
+}
+
+.sidebar nav button {
+  height: 54px;
+  gap: 16px;
+  padding: 0 14px;
+  font-size: 15px;
+}
+
+.nav-index {
+  font-size: 11px;
+}
+
+.sidebar-status {
+  height: 46px;
+  font-size: 11px;
+}
+
+.topbar {
+  min-height: calc(82px + env(safe-area-inset-top));
+  gap: 18px;
+}
+
+.system-state,
+.top-settings {
+  font-size: 12px;
+}
+
+.error-banner {
+  left: 344px;
+}
+
+.atlas-hologram {
+  width: min(50vh, 440px);
+  height: min(50vh, 440px);
+}
+
+.welcome h1 {
+  margin-top: 26px;
+  font-size: 26px;
+}
+
+.welcome p {
+  font-size: 13px;
+}
+
+.messages {
+  padding: 48px max(40px, calc((100% - 1080px) / 2)) 60px;
+}
+
+.message {
+  max-width: 1080px;
+  margin-bottom: 34px;
+}
+
+.message-label {
+  font-size: 12px;
+}
+
+.message p {
+  font-size: 18px;
+  line-height: 1.75;
+}
+
+.processing-line {
+  max-width: 1080px;
+  font-size: 14px;
+}
+
+.composer {
+  width: min(1080px, calc(100% - 72px));
+  min-height: 96px;
+  grid-template-columns: 56px 50px minmax(0, 1fr) 56px 60px;
+}
+
+.composer textarea {
+  height: 72px;
+  min-height: 72px;
+  font-size: 19px;
+}
+
+.composer button {
+  height: 56px;
+}
+
+.composer .send-button {
+  width: 58px;
+  height: 58px;
+}
+
+.page-view header span {
+  font-size: 11px;
+}
+
+.page-view header h1 {
+  font-size: 28px;
+}
+
+@media (max-width: 900px) {
+  .atlas-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .error-banner {
+    left: 24px;
+  }
+}
+
+@media (max-width: 600px) {
+  .sidebar {
+    width: 320px;
+  }
+
+  .topbar {
+    min-height: calc(68px + env(safe-area-inset-top));
+    gap: 7px;
+  }
+
+  .atlas-hologram {
+    width: min(94vw, 380px);
+    height: min(94vw, 380px);
+  }
+
+  .welcome h1 {
+    font-size: 21px;
+  }
+
+  .messages {
+    padding: 32px 24px 44px;
+  }
+
+  .message p {
+    font-size: 17px;
+  }
+
+  .composer {
+    width: calc(100% - 20px);
+    min-height: 80px;
+    grid-template-columns: 46px 46px minmax(0, 1fr) 46px 50px;
+    gap: 2px;
+  }
+
+  .composer textarea {
+    height: 60px;
+    min-height: 60px;
+    font-size: 18px;
+  }
+}
+
+.auth-shell {
+  padding: 20px;
+}
+
+.auth-card {
+  min-width: 0;
+}
+
+.auth-card form,
+.auth-password-field {
+  min-width: 0;
+}
+
+.auth-password-field input {
+  width: 0;
+}
+
+.auth-card form > button {
+  min-width: 0;
+}
+
+.auth-card form .auth-password-toggle {
+  height: 64px;
+  min-width: 64px;
+}
+
+.auth-card form button[type="submit"],
+.auth-card .auth-retry {
+  min-height: 64px;
+  font-size: 24px;
+}
+
+.atlas-shell {
+  grid-template-columns: 340px 1fr;
+}
+
+.sidebar nav button {
+  font-size: 16px;
+}
+
+.sidebar-status {
+  font-size: 12px;
+}
+
+.topbar {
+  min-height: calc(88px + env(safe-area-inset-top));
+  gap: 20px;
+}
+
+.system-state,
+.top-settings {
+  font-size: 13px;
+}
+
+.atlas-hologram {
+  width: min(54vh, 480px);
+  height: min(54vh, 480px);
+}
+
+.welcome h1 {
+  font-size: 29px;
+}
+
+.welcome p {
+  font-size: 14px;
+}
+
+.messages {
+  padding: 52px max(44px, calc((100% - 1120px) / 2)) 68px;
+}
+
+.message {
+  max-width: 1120px;
+  margin-bottom: 36px;
+}
+
+.message-label {
+  font-size: 13px;
+}
+
+.message p {
+  font-size: 20px;
+}
+
+.processing-line {
+  max-width: 1120px;
+  font-size: 15px;
+}
+
+.composer {
+  width: min(1120px, calc(100% - 64px));
+  min-height: 104px;
+  grid-template-columns: 60px 54px minmax(0, 1fr) 60px 64px;
+}
+
+.composer textarea {
+  height: 78px;
+  min-height: 78px;
+  font-size: 21px;
+}
+
+.composer button {
+  height: 60px;
+}
+
+.composer .send-button {
+  width: 62px;
+  height: 62px;
+}
+
+.page-view {
+  font-size: 17px;
+  padding: 48px max(36px, calc((100% - 1040px) / 2));
+}
+
+.page-view :is(p, label, li, summary) {
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.page-view :is(input, select, textarea) {
+  font-size: 15px;
+}
+
+.page-view header span {
+  font-size: 12px;
+}
+
+.page-view header h1 {
+  font-size: 30px;
+}
+
+@media (max-width: 900px) {
+  .atlas-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .atlas-shell .sidebar {
+    width: min(360px, calc(100vw - 24px));
+  }
+}
+
+@media (max-width: 600px) {
+  .auth-shell {
+    padding: 16px;
+  }
+
+  .topbar {
+    min-height: calc(72px + env(safe-area-inset-top));
+    gap: 8px;
+  }
+
+  .atlas-hologram {
+    width: min(96vw, 400px);
+    height: min(96vw, 400px);
+  }
+
+  .welcome h1 {
+    font-size: 23px;
+  }
+
+  .welcome p {
+    font-size: 12px;
+  }
+
+  .messages {
+    padding: 36px 26px 48px;
+  }
+
+  .message p {
+    font-size: 18px;
+  }
+
+  .composer {
+    width: calc(100% - 16px);
+    min-height: 88px;
+    grid-template-columns: 48px 48px minmax(0, 1fr) 48px 52px;
+    gap: 2px;
+  }
+
+  .composer textarea {
+    height: 64px;
+    min-height: 64px;
+    font-size: 19px;
+  }
+
+  .composer button {
+    height: 48px;
+  }
+
+  .composer .send-button {
+    width: 50px;
+    height: 50px;
+  }
+
+  .page-view {
+    padding: 36px 24px;
+  }
+
+  .page-view :is(p, label, li, summary) {
+    font-size: 14px;
+  }
+
+  .page-view header h1 {
+    font-size: 26px;
+  }
+}
+
+@media (max-height: 520px) {
+  .auth-shell {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .auth-card {
+    gap: 12px;
+    padding: 20px 24px;
+  }
+
+  .auth-presence {
+    width: 72px;
+    height: 72px;
+    margin-bottom: 0;
+  }
+
+  .auth-presence-core {
+    width: 48px;
+    height: 48px;
+    font-size: 20px;
+  }
+
+  .auth-card input,
+  .auth-card form .auth-password-toggle {
+    height: 46px;
+    font-size: 16px;
+  }
+
+  .auth-card form .auth-password-toggle {
+    min-width: 46px;
+  }
+
+  .auth-card form button[type="submit"],
+  .auth-card .auth-retry {
+    min-height: 46px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 360px) and (max-height: 520px) {
+  .auth-card input {
+    font-size: 15px;
+  }
+
+  .auth-card form button[type="submit"],
+  .auth-card .auth-retry {
+    font-size: 11px;
+  }
+}
+
+.auth-card form .auth-password-toggle {
+  width: 50px;
+  min-width: 50px;
+  height: 50px;
+}
+
+.auth-card form .auth-password-toggle svg {
+  width: 22px;
+  height: 22px;
+  stroke-width: 2;
+}
+
+@media (max-width: 600px) {
+  .auth-card form .auth-password-toggle {
+    width: 48px;
+    min-width: 48px;
+    height: 48px;
+  }
+
+  .auth-card form .auth-password-toggle svg {
+    width: 21px;
+    height: 21px;
+  }
+}
+
+@media (max-height: 520px) {
+  .auth-card form .auth-password-toggle {
+    width: 46px;
+    min-width: 46px;
+    height: 46px;
+  }
+
+  .auth-card form .auth-password-toggle svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+@media (max-width: 360px) and (max-height: 520px) {
+  .auth-card form .auth-password-toggle {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .auth-card form .auth-password-toggle svg {
+    width: 19px;
+    height: 19px;
+  }
+}
+
+.atlas-shell {
+  grid-template-columns: 360px 1fr;
+}
+
+.sidebar {
+  padding: 30px 20px 20px;
+}
+
+.brand {
+  height: 88px;
+  gap: 16px;
+  padding: 0 14px 20px;
+}
+
+.brand-core {
+  width: 58px;
+  height: 58px;
+  font-size: 22px;
+}
+
+.brand strong {
+  font-size: 24px;
+}
+
+.brand span {
+  font-size: 13px;
+}
+
+.sidebar nav {
+  padding-top: 24px;
+}
+
+.sidebar nav button {
+  height: 64px;
+  gap: 18px;
+  padding: 0 16px;
+  font-size: 20px;
+}
+
+.sidebar nav .nav-icon {
+  width: 26px;
+  height: 26px;
+}
+
+.sidebar nav .nav-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.nav-index {
+  font-size: 13px;
+}
+
+.sidebar-status {
+  height: 56px;
+  font-size: 14px;
+}
+
+.topbar {
+  min-height: calc(96px + env(safe-area-inset-top));
+  gap: 20px;
+  padding-right: 28px;
+}
+
+.system-state,
+.top-settings {
+  font-size: 16px;
+  letter-spacing: 1px;
+}
+
+.topbar .icon-button,
+.menu-button.icon-button {
+  width: 52px;
+  height: 52px;
+  min-width: 52px;
+  min-height: 52px;
+}
+
+.topbar .icon-button svg,
+.menu-button.icon-button svg {
+  width: 24px;
+  height: 24px;
+}
+
+.emergency-button {
+  width: 56px;
+  min-width: 56px;
+  max-width: 56px;
+  height: 56px;
+  min-height: 56px;
+}
+
+.atlas-hologram {
+  width: min(56vh, 520px);
+  height: min(56vh, 520px);
+}
+
+.welcome h1 {
+  font-size: 34px;
+}
+
+.welcome p {
+  font-size: 16px;
+}
+
+.messages {
+  padding: 60px max(52px, calc((100% - 1200px) / 2)) 72px;
+}
+
+.message {
+  max-width: 1200px;
+  margin-bottom: 40px;
+}
+
+.message-label {
+  font-size: 15px;
+}
+
+.message p {
+  font-size: 26px;
+  line-height: 1.7;
+}
+
+.processing-line {
+  max-width: 1200px;
+  font-size: 18px;
+}
+
+.composer {
+  width: min(1200px, calc(100% - 64px));
+  min-height: 128px;
+  grid-template-columns: 68px 60px minmax(0, 1fr) 68px 72px;
+}
+
+.composer textarea {
+  height: 64px;
+  min-height: 64px;
+  padding: 16px 8px;
+  line-height: 1.2;
+  font-size: 26px;
+}
+
+.composer button {
+  height: 68px;
+}
+
+.composer button svg {
+  width: 26px;
+  height: 26px;
+}
+
+.composer .send-button {
+  width: 72px;
+  height: 72px;
+}
+
+.conversation-pane {
+  padding: 20px 14px;
+}
+
+.new-conversation {
+  height: 48px;
+  font-size: 16px;
+}
+
+.conversation-row,
+.conversation-row button:first-child {
+  height: 50px;
+  font-size: 16px;
+}
+
+.page-view {
+  font-size: 20px;
+  padding: 56px max(44px, calc((100% - 1120px) / 2));
+}
+
+.page-view :is(p, label, li, summary) {
+  font-size: 20px;
+  line-height: 1.65;
+}
+
+.page-view :is(input, select, textarea) {
+  font-size: 18px;
+}
+
+.page-view button:not(.icon-button):not(.chess-board button):not(.draught-board button):not(.tic-tac-toe-board button):not(.connect-columns button) {
+  font-size: 18px;
+}
+
+.page-view header span {
+  font-size: 16px;
+}
+
+.page-view header h1 {
+  font-size: 36px;
+}
+
+.page-view h2 {
+  font-size: 24px;
+}
+
+.page-view h3 {
+  font-size: 22px;
+}
+
+@media (max-width: 900px) {
+  .atlas-shell {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .sidebar {
+    width: min(360px, calc(100vw - 24px));
+  }
+
+  .brand strong {
+    font-size: 22px;
+  }
+
+  .brand span {
+    font-size: 12px;
+  }
+
+  .sidebar nav button {
+    height: 60px;
+    gap: 14px;
+    padding: 0 14px;
+    font-size: 18px;
+  }
+
+  .sidebar-status {
+    height: 50px;
+    font-size: 13px;
+  }
+
+  .topbar {
+    min-height: calc(76px + env(safe-area-inset-top));
+    gap: 4px;
+    padding-right: 12px;
+  }
+
+  .topbar .icon-button,
+  .menu-button.icon-button {
+    width: 48px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
+  }
+
+  .topbar .icon-button svg,
+  .menu-button.icon-button svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .emergency-button {
+    width: 48px;
+    min-width: 48px;
+    max-width: 48px;
+    height: 48px;
+    min-height: 48px;
+  }
+
+  .atlas-hologram {
+    width: min(96vw, 420px);
+    height: min(96vw, 420px);
+  }
+
+  .welcome h1 {
+    font-size: 26px;
+  }
+
+  .welcome p {
+    font-size: 14px;
+  }
+
+  .messages {
+    padding: 40px 24px 52px;
+  }
+
+  .message-label {
+    font-size: 14px;
+  }
+
+  .message p {
+    font-size: 22px;
+  }
+
+  .processing-line {
+    font-size: 16px;
+  }
+
+  .composer {
+    width: calc(100% - 16px);
+    min-height: 100px;
+    grid-template-columns: 50px 50px minmax(0, 1fr) 50px 56px;
+    gap: 2px;
+  }
+
+  .composer textarea {
+    height: 58px;
+    min-height: 58px;
+    padding: 15px 5px;
+    line-height: 1.2;
+    font-size: 23px;
+  }
+
+  .composer button {
+    height: 52px;
+  }
+
+  .composer button svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .composer .send-button {
+    width: 54px;
+    height: 54px;
+  }
+
+  .conversation-pane {
+    padding: 16px 12px;
+  }
+
+  .page-view {
+    padding: 40px 20px;
+  }
+
+  .page-view :is(p, label, li, summary) {
+    font-size: 18px;
+  }
+
+  .page-view :is(input, select, textarea) {
+    font-size: 16px;
+  }
+
+  .page-view button:not(.icon-button):not(.chess-board button):not(.draught-board button):not(.tic-tac-toe-board button):not(.connect-columns button) {
+    font-size: 16px;
+  }
+
+  .page-view header span {
+    font-size: 14px;
+  }
+
+  .page-view header h1 {
+    font-size: 30px;
+  }
+
+  .page-view h2 {
+    font-size: 21px;
+  }
+
+  .page-view h3 {
+    font-size: 19px;
+  }
+}
+
+.topbar .menu-button {
+  display: grid;
+  margin-right: auto;
+}
+
+.brand-menu-button {
+  display: none;
+}
+
+.brand .brand-menu-button {
+  width: 48px;
+  height: 48px;
+  min-width: 48px;
+  min-height: 48px;
+  border-color: transparent;
+  background: transparent;
+  color: #b8c2c6;
+}
+
+.brand .brand-menu-button:hover:not(:disabled) {
+  border-color: var(--atlas-border-strong);
+  background: #151b20;
+  color: #d9eef1;
+}
+
+.atlas-shell .page-view :is(p, label, li, summary, small, time, a, span, strong, em, code, pre) {
+  font-size: clamp(18px, 1.4vw, 20px);
+  line-height: 1.55;
+}
+
+.atlas-shell .page-view :is(input, select, textarea) {
+  font-size: clamp(16px, 1.25vw, 18px);
+}
+
+.atlas-shell .page-view button:not(.icon-button):not(.chess-board button):not(.draught-board button):not(.tic-tac-toe-board button):not(.connect-columns button) {
+  font-size: clamp(16px, 1.25vw, 18px);
+}
+
+@media (min-width: 901px) {
+  .atlas-shell:not(.sidebar-collapsed) .topbar .menu-button {
+    display: none;
+  }
+
+  .atlas-shell:not(.sidebar-collapsed) .brand-menu-button {
+    display: grid;
+  }
+
+  .atlas-shell.sidebar-collapsed {
+    grid-template-columns: 0 1fr;
+  }
+
+  .atlas-shell.sidebar-collapsed .sidebar {
+    display: none;
+  }
+
+  .atlas-shell.sidebar-collapsed .workspace {
+    grid-column: 1 / -1;
+  }
+
+  .atlas-shell.sidebar-collapsed .error-banner {
+    left: 24px;
+  }
+
+  .atlas-shell.sidebar-collapsed .topbar .menu-button {
+    display: grid;
+  }
+}
+
+@media (max-width: 600px) {
+  .atlas-shell .page-view :is(p, label, li, summary, small, time, a, span, strong, em, code, pre) {
+    font-size: 18px;
+  }
+
+  .atlas-shell .page-view :is(input, select, textarea) {
+    font-size: 16px;
+  }
+
+  .atlas-shell .page-view button:not(.icon-button):not(.chess-board button):not(.draught-board button):not(.tic-tac-toe-board button):not(.connect-columns button) {
+    font-size: 16px;
+  }
+}
+
+.atlas-shell .page-view h2 {
+  font-size: 26px;
+}
+
+.atlas-shell .page-view h3 {
+  font-size: 24px;
+}
+
+.atlas-shell .page-view .module-kicker,
+.atlas-shell .page-view .music-format-note {
+  font-size: clamp(16px, 1.3vw, 18px) !important;
+}
+
+.atlas-shell .page-view .fen {
+  font-size: 16px !important;
+}
+
+@media (max-width: 600px) {
+  .atlas-shell .page-view h2 {
+    font-size: 23px;
+  }
+
+  .atlas-shell .page-view h3 {
+    font-size: 21px;
+  }
+
+  .atlas-shell .page-view .module-kicker,
+  .atlas-shell .page-view .music-format-note {
+    font-size: 14px !important;
+  }
+
+  .atlas-shell .page-view .fen {
+    font-size: 14px !important;
+  }
+}
+
+.atlas-shell .messages {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.atlas-shell .messages > .message {
+  width: fit-content;
+  max-width: min(92%, 900px);
+  margin: 0 auto 22px 0;
+  padding: 13px 17px;
+  border: 1px solid var(--atlas-border);
+  border-radius: 20px;
+  background: var(--atlas-surface);
+}
+
+.atlas-shell .messages > .message.user {
+  max-width: min(82%, 820px);
+  margin: 0 0 22px auto;
+  border-color: var(--atlas-border-strong);
+  border-radius: 20px 20px 5px 20px;
+  background: var(--atlas-surface-soft);
+}
+
+.atlas-shell .messages > .message.assistant,
+.atlas-shell .messages > .message.atlas {
+  border-radius: 20px 20px 20px 5px;
+}
+
+.atlas-shell .messages > .message.user + .message.user,
+.atlas-shell .messages > .message.assistant + .message.assistant,
+.atlas-shell .messages > .message.atlas + .message.atlas {
+  margin-top: -10px;
+}
+
+.atlas-shell .messages > .message p {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.atlas-shell .jump-to-latest {
+  bottom: calc(152px + env(safe-area-inset-bottom));
+}
+
+@media (max-width: 600px) {
+  .atlas-shell .messages > .message {
+    max-width: min(94%, 900px);
+    padding: 12px 14px;
+  }
+
+  .atlas-shell .messages > .message.user {
+    max-width: min(86%, 820px);
+  }
+
+  .atlas-shell .jump-to-latest {
+    bottom: calc(124px + env(safe-area-inset-bottom));
+  }
+}
+
+.atlas-shell .chess-board button {
+  font-size: 0;
+}
+
+.atlas-shell .chess-piece {
+  display: block;
+  width: 80%;
+  height: 80%;
+  overflow: visible;
+  fill: #f3f0e5;
+  stroke: #29343b;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  shape-rendering: geometricPrecision;
+  transform-box: fill-box;
+  transform-origin: center;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 45%));
+  pointer-events: none;
+}
+
+.atlas-shell .chess-piece.black {
+  fill: #26333b;
+  stroke: #edf2f4;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 60%));
+}
+
+.atlas-shell .draught-board button {
+  font-size: 0;
+}
+
+.atlas-shell .draught-piece {
+  box-sizing: border-box;
+  width: 78%;
+  height: 78%;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  border: 3px solid;
+  border-radius: 50%;
+  font-size: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  pointer-events: none;
+}
+
+.atlas-shell .draught-piece.white-piece {
+  border-color: #3a4850;
+  background: #f1f3eb;
+  color: #2e3940;
+  box-shadow: inset 0 2px 3px rgb(255 255 255 / 90%), 0 2px 4px rgb(0 0 0 / 42%);
+}
+
+.atlas-shell .draught-piece.black-piece {
+  border-color: #e2ebed;
+  background: #202b32;
+  color: #f0f3ed;
+  box-shadow: inset 0 2px 3px rgb(255 255 255 / 12%), 0 2px 4px rgb(0 0 0 / 52%);
+}
+
+.atlas-shell .draught-piece svg {
+  display: block;
+  width: 58%;
+  height: 58%;
+  fill: currentColor;
+}

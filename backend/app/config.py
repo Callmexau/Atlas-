@@ -1,4 +1,4 @@
-from functools import lru_cache
+from threading import RLock
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     xai_api_key: str = ""
     openai_api_key: str = ""
     anthropic_api_key: str = ""
+    nvidia_nim_api_key: str = ""
+    cerebras_api_key: str = ""
+    together_api_key: str = ""
+    deepseek_api_key: str = ""
     gemini_model: str = ""
     groq_model: str = ""
     openrouter_model: str = ""
@@ -20,6 +24,10 @@ class Settings(BaseSettings):
     xai_model: str = ""
     openai_model: str = ""
     anthropic_model: str = ""
+    nvidia_nim_model: str = ""
+    cerebras_model: str = ""
+    together_model: str = ""
+    deepseek_model: str = ""
     gemini_enabled: bool = True
     groq_enabled: bool = True
     openrouter_enabled: bool = True
@@ -27,21 +35,40 @@ class Settings(BaseSettings):
     xai_enabled: bool = False
     openai_enabled: bool = False
     anthropic_enabled: bool = False
+    nvidia_nim_enabled: bool = False
+    cerebras_enabled: bool = False
+    together_enabled: bool = False
+    deepseek_enabled: bool = False
     atlas_default_provider: str = ""
     atlas_provider_fallbacks: str = ""
+    atlas_task_providers_json: str = ""
+    atlas_routing_strategy: str = "priority"
     atlas_model_pricing_json: str = ""
     atlas_emergency_stop: bool = False
     atlas_database_url: str = "sqlite:///./atlas.db"
     atlas_auth_password_hash: str = ""
     google_cloud_project: str = ""
     google_application_credentials: str = ""
+    google_stt_enabled: bool = True
     google_speech_location: str = "global"
     google_speech_model: str = "chirp_3"
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id_fr: str = ""
     elevenlabs_voice_id_en_gb: str = ""
     elevenlabs_model_id: str = "eleven_v4_turbo"
+    elevenlabs_enabled: bool = True
     elevenlabs_stability: float = Field(default=0.55, ge=0, le=1)
+    deepgram_api_key: str = ""
+    deepgram_stt_model: str = ""
+    deepgram_stt_enabled: bool = False
+    google_tts_enabled: bool = False
+    google_tts_voice_fr_fr: str = ""
+    google_tts_voice_en_gb: str = ""
+    cartesia_api_key: str = ""
+    cartesia_tts_model: str = ""
+    cartesia_voice_id_fr_fr: str = ""
+    cartesia_voice_id_en_gb: str = ""
+    cartesia_tts_enabled: bool = False
     local_stt_enabled: bool = False
     local_tts_enabled: bool = False
     council_enabled: bool = True
@@ -75,8 +102,138 @@ class Settings(BaseSettings):
     resend_from_email: str = ""
     resend_enabled: bool = False
     resend_dedupe_window_seconds: int = Field(default=300, ge=1, le=86400)
+    perplexity_api_key: str = ""
+    perplexity_model: str = ""
+    perplexity_enabled: bool = False
+    weather_default_city: str = ""
+    planner_scheduler_interval_seconds: int = Field(default=30, ge=10, le=3600)
+    atlas_oauth_encryption_key: str = ""
+    google_calendar_client_id: str = ""
+    google_calendar_client_secret: str = ""
+    google_calendar_redirect_uri: str = ""
+    microsoft_calendar_client_id: str = ""
+    microsoft_calendar_client_secret: str = ""
+    microsoft_calendar_redirect_uri: str = ""
 
 
-@lru_cache
+def is_qualified_model_id(value: str) -> bool:
+    parts = value.strip().split("/", 1)
+    return len(parts) == 2 and bool(parts[0].strip() and parts[1].strip())
+
+
+_settings_reload_lock = RLock()
+_cached_settings: Settings | None = None
+_RUNTIME_SETTINGS_FIELDS = {
+    "atlas_default_provider",
+    "atlas_provider_fallbacks",
+    "atlas_task_providers_json",
+    "atlas_routing_strategy",
+    "atlas_model_pricing_json",
+    "google_cloud_project",
+    "google_application_credentials",
+    "google_stt_enabled",
+    "google_speech_location",
+    "google_speech_model",
+    "elevenlabs_api_key",
+    "elevenlabs_voice_id_fr",
+    "elevenlabs_voice_id_en_gb",
+    "elevenlabs_model_id",
+    "elevenlabs_enabled",
+    "elevenlabs_stability",
+    "deepgram_api_key",
+    "deepgram_stt_model",
+    "deepgram_stt_enabled",
+    "google_tts_enabled",
+    "google_tts_voice_fr_fr",
+    "google_tts_voice_en_gb",
+    "cartesia_api_key",
+    "cartesia_tts_model",
+    "cartesia_voice_id_fr_fr",
+    "cartesia_voice_id_en_gb",
+    "cartesia_tts_enabled",
+    "knowledge_network_enabled",
+    "knowledge_wikipedia_enabled",
+    "knowledge_stack_exchange_enabled",
+    "knowledge_github_enabled",
+    "knowledge_openalex_enabled",
+    "knowledge_crossref_enabled",
+    "knowledge_github_token",
+    "openalex_api_key",
+    "knowledge_contact_email",
+    "resend_api_key",
+    "resend_from_email",
+    "resend_enabled",
+    "resend_dedupe_window_seconds",
+    "perplexity_api_key",
+    "perplexity_model",
+    "perplexity_enabled",
+    "weather_default_city",
+    "planner_scheduler_interval_seconds",
+    "atlas_oauth_encryption_key",
+    "google_calendar_client_id",
+    "google_calendar_client_secret",
+    "google_calendar_redirect_uri",
+    "microsoft_calendar_client_id",
+    "microsoft_calendar_client_secret",
+    "microsoft_calendar_redirect_uri",
+}
+for _provider in (
+    "groq",
+    "gemini",
+    "openrouter",
+    "mistral",
+    "xai",
+    "openai",
+    "anthropic",
+    "nvidia_nim",
+    "cerebras",
+    "together",
+    "deepseek",
+):
+    _RUNTIME_SETTINGS_FIELDS.update(
+        {
+            f"{_provider}_api_key",
+            f"{_provider}_model",
+            f"{_provider}_enabled",
+        }
+    )
+for _role in (
+    "core",
+    "research",
+    "strategy",
+    "finance",
+    "technical",
+    "security",
+    "critical_review",
+):
+    _RUNTIME_SETTINGS_FIELDS.update(
+        {f"council_{_role}_provider", f"council_{_role}_model"}
+    )
+
+
 def get_settings() -> Settings:
-    return Settings()
+    global _cached_settings
+    with _settings_reload_lock:
+        if _cached_settings is None:
+            _cached_settings = Settings()
+        return _cached_settings
+
+
+def reload_settings() -> Settings:
+    global _cached_settings
+    with _settings_reload_lock:
+        candidate = Settings()
+        if _cached_settings is None:
+            updated = candidate
+        else:
+            values = _cached_settings.model_dump()
+            candidate_values = candidate.model_dump()
+            values.update(
+                {
+                    name: candidate_values[name]
+                    for name in _RUNTIME_SETTINGS_FIELDS
+                }
+            )
+            updated = Settings.model_validate(values)
+        _cached_settings = updated
+        return updated

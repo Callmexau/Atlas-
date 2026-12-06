@@ -1,7 +1,8 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -13,6 +14,10 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Conversation(Base):
@@ -35,6 +40,7 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(20))
     content: Mapped[str] = mapped_column(Text)
     provider: Mapped[str] = mapped_column(String(50), default="demo")
+    model: Mapped[str | None] = mapped_column(String(200), nullable=True)
     mode: Mapped[str] = mapped_column(String(20), default="simulation")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
@@ -151,3 +157,139 @@ class GameRecord(Base):
     result: Mapped[str] = mapped_column(String(50), default="in_progress")
     moves: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class GameProgress(Base):
+    __tablename__ = "game_progress"
+
+    game_type: Mapped[str] = mapped_column(String(30), primary_key=True)
+    adaptive: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    manual_difficulty: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    estimated_level: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    player_side: Mapped[str] = mapped_column(String(20), default="white", nullable=False)
+    animations: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    sound: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    commentary: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    games_played: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    wins: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    losses: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    draws: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rating: Mapped[float] = mapped_column(Float, default=800, nullable=False)
+    games_at_level: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    level_results: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    avg_decision_quality: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)
+    tactical_errors: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    missed_opportunities: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive, onupdate=_utc_now_naive)
+
+
+class PlannerTask(Base):
+    __tablename__ = "planner_tasks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    title: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    project: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    priority: Mapped[str] = mapped_column(String(20), default="normal")
+    due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    reminder_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    timezone: Mapped[str] = mapped_column(String(80), default="UTC")
+    recurrence: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    reminder_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=_utc_now_naive,
+        onupdate=_utc_now_naive,
+    )
+
+
+class UserNotification(Base):
+    __tablename__ = "user_notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text)
+    severity: Mapped[str] = mapped_column(String(20), default="normal")
+    dedupe_key: Mapped[str] = mapped_column(String(160), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class CalendarConnection(Base):
+    __tablename__ = "calendar_connections"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider: Mapped[str] = mapped_column(String(20), unique=True)
+    access_token_ciphertext: Mapped[str] = mapped_column(Text)
+    refresh_token_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    scopes: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive, onupdate=_utc_now_naive)
+
+
+class CalendarOAuthState(Base):
+    __tablename__ = "calendar_oauth_states"
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(20))
+    verifier_ciphertext: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+
+
+class CalendarAction(Base):
+    __tablename__ = "calendar_actions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    provider: Mapped[str] = mapped_column(String(20))
+    operation: Mapped[str] = mapped_column(String(20))
+    event_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    payload_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+
+
+class WeatherAlert(Base):
+    __tablename__ = "weather_alerts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    city: Mapped[str] = mapped_column(String(120))
+    min_probability: Mapped[int] = mapped_column(Integer, default=70)
+    min_precipitation_mm: Mapped[float] = mapped_column(Float, default=5.0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+
+
+class DesktopPermission(Base):
+    __tablename__ = "desktop_permissions"
+    __table_args__ = (
+        UniqueConstraint("kind", "value", name="uq_desktop_permission_kind_value"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utc_now_naive, onupdate=_utc_now_naive
+    )
+
+
+class DesktopActionLog(Base):
+    __tablename__ = "desktop_action_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    target: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    actor: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)

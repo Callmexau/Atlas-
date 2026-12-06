@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import httpx
 
@@ -20,6 +21,7 @@ class FakeRouter:
         requested_provider=None,
         requested_model=None,
         max_output_tokens=2048,
+        task=None,
     ):
         system = messages[0]["content"]
         self.messages.append(messages)
@@ -199,6 +201,128 @@ def test_knowledge_network_selects_relevant_sources_and_caches_results():
     asyncio.run(verify())
 
 
+def test_perplexity_search_uses_agent_api_returns_citations_and_caches_summary():
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        assert request.method == "POST"
+        assert request.url.path == "/v1/agent"
+        assert request.headers["authorization"] == "Bearer private-test-key"
+        assert b"private-test-key" not in request.content
+        assert json.loads(request.content)["tools"] == [
+            {"type": "web_search", "max_results": 5}
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": "Synthèse externe à vérifier.",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "search_results",
+                        "results": [
+                            {
+                                "id": 1,
+                                "url": "https://example.test/article",
+                                "title": "Article source",
+                                "snippet": "Un résultat de recherche.",
+                                "date": "2026-09-20",
+                            },
+                            {
+                                "id": 2,
+                                "url": "javascript:alert(1)",
+                                "title": "Lien invalide",
+                                "snippet": "Ne pas citer.",
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+
+    network = KnowledgeNetwork(transport=httpx.MockTransport(handle))
+    settings = Settings(
+        _env_file=None,
+        perplexity_enabled=True,
+        perplexity_api_key="private-test-key",
+        perplexity_model="perplexity/sonar-pro",
+    )
+
+    async def verify():
+        first = await network.search("latest news about accessibility", settings, True)
+        second = await network.search("latest news about accessibility", settings, True)
+        assert first["web_summary"] == "Synthèse externe à vérifier."
+        assert first["evidence"][0]["classification"] == "external"
+        assert first["evidence"][0]["url"] == "https://example.test/article"
+        assert first["layers"]["internal_context"].startswith("Conversation")
+        assert second["sources"][0]["status"] == "cached"
+        assert second["web_summary"] == first["web_summary"]
+
+    asyncio.run(verify())
+    assert len(requests) == 1
+    assert KnowledgeNetwork.select_sources("latest scientific research") == [
+        "web_search",
+        "openalex",
+        "crossref",
+    ]
+
+
+def test_perplexity_is_not_called_when_disabled():
+    calls = []
+
+    def handle(_request):
+        calls.append(True)
+        return httpx.Response(200, json={})
+
+    network = KnowledgeNetwork(transport=httpx.MockTransport(handle))
+
+    async def verify():
+        result = await network.search(
+            "latest news about accessibility",
+            Settings(_env_file=None, perplexity_api_key="key"),
+            True,
+        )
+        assert result["sources"][0]["status"] == "disabled"
+
+    asyncio.run(verify())
+    assert calls == []
+
+
+def test_perplexity_rejects_unqualified_model_before_network_call():
+    calls = []
+
+    def handle(_request):
+        calls.append(True)
+        return httpx.Response(200, json={})
+
+    network = KnowledgeNetwork(transport=httpx.MockTransport(handle))
+
+    async def verify():
+        result = await network.search(
+            "latest news about accessibility",
+            Settings(
+                _env_file=None,
+                perplexity_enabled=True,
+                perplexity_api_key="test-key",
+                perplexity_model="sonar-pro",
+            ),
+            True,
+        )
+        assert result["sources"][0]["status"] == "configuration_required"
+
+    asyncio.run(verify())
+    assert calls == []
+
+
 def test_knowledge_query_reduction_preserves_accented_terms():
     assert KnowledgeNetwork._search_terms(
         "Explique brièvement la Renaissance en Europe."
@@ -261,7 +385,11 @@ def test_knowledge_network_surfaces_and_respects_api_rate_limits():
 
 def test_council_supplies_untrusted_external_evidence_and_cites_it():
     class FakeKnowledge:
-        async def search(self, _query, _settings, user_enabled):
+        def __init__(self):
+            self.queries = []
+
+        async def search(self, query, _settings, user_enabled):
+            self.queries.append(query)
             assert user_enabled is True
             return {
                 "enabled": True,
@@ -289,7 +417,8 @@ def test_council_supplies_untrusted_external_evidence_and_cites_it():
         groq_model="general-model",
     )
     router = FakeRouter()
-    council = IntelligenceCouncil(router, FakeKnowledge())
+    knowledge = FakeKnowledge()
+    council = IntelligenceCouncil(router, knowledge)
 
     async def verify():
         result = await council.run(
@@ -298,7 +427,9 @@ def test_council_supplies_untrusted_external_evidence_and_cites_it():
             "run-5",
             settings,
             knowledge_enabled=True,
+            knowledge_query="Question initiale autorisée",
         )
+        assert knowledge.queries == ["Question initiale autorisée"]
         assert "research" in {task["id"] for task in result["tasks"]}
         assert "[K1] Référence — https://fr.wikipedia.org" in result["synthesis"]
         assert all(IDENTITY_PROMPT in messages[0]["content"] for messages in router.messages)
