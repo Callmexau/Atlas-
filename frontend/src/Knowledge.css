@@ -1,0 +1,80 @@
+.composer.council-composer {
+  grid-template-columns: 42px minmax(0, 1fr) 78px 92px 44px 48px;
+}
+
+.composer .knowledge-toggle {
+  min-width: 82px;
+  padding: 0 8px;
+}
+
+.council-knowledge {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid rgba(105, 216, 234, .16);
+  border-radius: 20px;
+  background: linear-gradient(155deg, rgba(18, 25, 30, .72), rgba(12, 16, 19, .72));
+}
+
+.council-knowledge .council-section-heading {
+  align-items: flex-start;
+  margin: 0 0 10px;
+}
+
+.council-knowledge h3 {
+  margin: 0;
+  color: #8eb6bd;
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 1px;
+}
+
+.council-source-state {
+  margin: 6px 0;
+  color: #829198;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.council-evidence {
+  display: grid;
+  gap: 5px;
+  margin-top: 9px;
+  padding: 11px 12px;
+  border: 1px solid rgba(105, 216, 234, .12);
+  border-radius: 15px;
+  background: rgba(8, 12, 15, .55);
+}
+
+.council-evidence > span {
+  color: #6b9aa3;
+  font-size: 8px;
+  letter-spacing: 1px;
+}
+
+.council-evidence a {
+  color: #c5e5e9;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.council-evidence p,
+.council-evidence small {
+  margin: 0;
+  color: #87949a;
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .composer.council-composer {
+    grid-template-columns: 34px minmax(0, 1fr) 56px 66px 38px 44px;
+  }
+
+  .composer .knowledge-toggle {
+    min-width: 62px;
+    padding: 0 3px;
+    font-size: 7px;
+    letter-spacing: .3px;
+  }
+}

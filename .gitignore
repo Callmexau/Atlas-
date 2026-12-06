@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+backend/.env
+backend/*.db
+atlas.db
+.venv/
+**/.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.py[cod]

@@ -1,0 +1,1 @@
+"""Specialized ATLAS modules."""
