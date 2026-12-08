@@ -206,7 +206,7 @@ class VoiceSynthesisRequest(BaseModel):
     text: str = Field(min_length=1, max_length=5000)
     language: Literal["fr-FR", "en-GB"]
     speed: float = Field(default=1, ge=0.7, le=1.2)
-    provider: Literal["elevenlabs", "google", "cartesia"] = "elevenlabs"
+    provider: Literal["elevenlabs", "google", "cartesia", "local"] = "local"
 
 
 class MemoryCreate(BaseModel):

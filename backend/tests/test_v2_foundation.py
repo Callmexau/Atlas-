@@ -46,6 +46,8 @@ def test_v2_migration_is_additive_idempotent_and_reversible():
         assert db.execute(select(Conversation)).scalar_one().title == "Existing V1 conversation"
 
     downgrade(engine)
+    downgrade(engine)
+    downgrade(engine)
     with engine.connect() as connection:
         remaining = set(inspect(connection).get_table_names())
         assert "atlas_task_steps" not in remaining

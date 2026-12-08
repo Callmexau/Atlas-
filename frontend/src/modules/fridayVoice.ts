@@ -142,9 +142,9 @@ export async function playElevenLabsStream(
   volume: number,
   signal: AbortSignal,
   onStart: () => void,
-  provider: 'elevenlabs' | 'google' | 'cartesia' = 'elevenlabs',
+  provider: 'elevenlabs' | 'google' | 'cartesia' | 'local' = 'elevenlabs',
 ): Promise<void> {
-  if (!('MediaSource' in window) || !MediaSource.isTypeSupported('audio/mpeg')) {
+  if (provider !== 'local' && (!('MediaSource' in window) || !MediaSource.isTypeSupported('audio/mpeg'))) {
     throw new Error('Ce navigateur ne prend pas en charge la lecture audio progressive requise.')
   }
 
@@ -161,6 +161,35 @@ export async function playElevenLabsStream(
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: 'Erreur de synthèse vocale.' }))
     throw new Error(body.detail || 'Erreur de synthèse vocale.')
+  }
+  if (provider === 'local') {
+    const audio = new Audio()
+    const objectUrl = URL.createObjectURL(await response.blob())
+    audio.src = objectUrl
+    audio.volume = volume
+    const ended = new Promise<void>((resolve, reject) => {
+      audio.addEventListener('ended', () => resolve(), { once: true })
+      audio.addEventListener('error', () => reject(new Error('La lecture audio locale a échoué.')), { once: true })
+    })
+    let abortHandler: (() => void) | undefined
+    const aborted = new Promise<never>((_, reject) => {
+      abortHandler = () => {
+        audio.pause()
+        reject(new DOMException('Lecture interrompue.', 'AbortError'))
+      }
+      if (signal.aborted) abortHandler()
+      else signal.addEventListener('abort', abortHandler, { once: true })
+    })
+    try {
+      await Promise.race([audio.play(), aborted])
+      onStart()
+      await Promise.race([ended, aborted])
+    } finally {
+      if (abortHandler) signal.removeEventListener('abort', abortHandler)
+      audio.pause()
+      URL.revokeObjectURL(objectUrl)
+    }
+    return
   }
   if (!response.body) throw new Error('Le navigateur ne permet pas de lire le flux audio.')
 

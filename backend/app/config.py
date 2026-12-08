@@ -46,17 +46,20 @@ class Settings(BaseSettings):
     atlas_model_pricing_json: str = ""
     atlas_emergency_stop: bool = False
     atlas_database_url: str = "sqlite:///./atlas.db"
+    atlas_voice_recordings_dir: str = ""
+    atlas_voice_recordings_backup_dir: str = ""
+    atlas_voice_encryption_key_path: str = ""
     atlas_auth_password_hash: str = ""
     google_cloud_project: str = ""
     google_application_credentials: str = ""
-    google_stt_enabled: bool = True
+    google_stt_enabled: bool = False
     google_speech_location: str = "global"
     google_speech_model: str = "chirp_3"
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id_fr: str = ""
     elevenlabs_voice_id_en_gb: str = ""
     elevenlabs_model_id: str = "eleven_v4_turbo"
-    elevenlabs_enabled: bool = True
+    elevenlabs_enabled: bool = False
     elevenlabs_stability: float = Field(default=0.55, ge=0, le=1)
     deepgram_api_key: str = ""
     deepgram_stt_model: str = ""
@@ -70,7 +73,12 @@ class Settings(BaseSettings):
     cartesia_voice_id_en_gb: str = ""
     cartesia_tts_enabled: bool = False
     local_stt_enabled: bool = False
-    local_tts_enabled: bool = False
+    local_tts_enabled: bool = True
+    atlas_piper_executable_path: str = ""
+    atlas_piper_model_fr_path: str = ""
+    atlas_piper_model_en_path: str = ""
+    atlas_piper_speaker_fr: int = 1
+    atlas_piper_speaker_en: int = 0
     council_enabled: bool = True
     council_task_timeout_seconds: int = Field(default=50, ge=5, le=55)
     council_max_specialists: int = Field(default=3, ge=1, le=5)
@@ -132,6 +140,13 @@ _RUNTIME_SETTINGS_FIELDS = {
     "google_cloud_project",
     "google_application_credentials",
     "google_stt_enabled",
+    "local_stt_enabled",
+    "local_tts_enabled",
+    "atlas_piper_executable_path",
+    "atlas_piper_model_fr_path",
+    "atlas_piper_model_en_path",
+    "atlas_piper_speaker_fr",
+    "atlas_piper_speaker_en",
     "google_speech_location",
     "google_speech_model",
     "elevenlabs_api_key",

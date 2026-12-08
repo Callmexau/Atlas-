@@ -20,6 +20,14 @@ from .versions.v0009_game_finish_time import downgrade as downgrade_game_finish_
 from .versions.v0009_game_finish_time import upgrade as upgrade_game_finish_time
 from .versions.v0010_v2_foundation import downgrade as downgrade_v2_foundation
 from .versions.v0010_v2_foundation import upgrade as upgrade_v2_foundation
+from .versions.v0011_voice_recordings import downgrade as downgrade_voice_recordings
+from .versions.v0011_voice_recordings import upgrade as upgrade_voice_recordings
+from .versions.v0012_voice_recording_metadata_encryption import (
+    downgrade as downgrade_voice_recording_metadata_encryption,
+)
+from .versions.v0012_voice_recording_metadata_encryption import (
+    upgrade as upgrade_voice_recording_metadata_encryption,
+)
 
 
 MIGRATIONS = (
@@ -33,6 +41,12 @@ MIGRATIONS = (
     ("0008_adaptive_game_quality", upgrade_adaptive_game_quality, downgrade_adaptive_game_quality),
     ("0009_game_finish_time", upgrade_game_finish_time, downgrade_game_finish_time),
     ("0010_v2_foundation", upgrade_v2_foundation, downgrade_v2_foundation),
+    ("0011_voice_recordings", upgrade_voice_recordings, downgrade_voice_recordings),
+    (
+        "0012_voice_recording_metadata_encryption",
+        upgrade_voice_recording_metadata_encryption,
+        downgrade_voice_recording_metadata_encryption,
+    ),
 )
 
 

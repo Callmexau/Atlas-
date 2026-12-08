@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   ArrowDown,
@@ -49,6 +49,9 @@ import PlannerPanel from './components/PlannerPanel'
 import MusicModule, { type MusicModuleHandle } from './modules/MusicModule'
 import TranslateModule, { type TranslateModuleHandle } from './modules/TranslateModule'
 import DesktopModule, { type DesktopModuleHandle } from './modules/DesktopModule'
+import VoiceRecorderModule, { type VoiceRecorderStatus } from './modules/VoiceRecorderModule'
+import { startDoubleClapWake, type DoubleClapWakeHandle } from './modules/doubleClapWake'
+import { startBargeInMonitor, type BargeInMonitorHandle } from './modules/bargeInMonitor'
 import { parseDesktopIntent } from './modules/desktopIntent'
 import { parseMusicIntent } from './modules/musicIntent'
 import { normalizeRecoveryCommand, resetBrowserVoice } from './modules/recovery'
@@ -78,6 +81,7 @@ const moduleLabels: Record<string, string> = {
   Jeux: 'ATLAS GAMES',
   Mémoire: 'Griot · MÉMOIRE',
   Voix: 'F.R.I.D.A.Y. · VOIX',
+  'Enregistreur vocal': 'F.R.I.D.A.Y. · ENREGISTREUR',
   Récupération: 'J.A.R.V.I.S. · RECOVERY',
   Cyber: 'ULTRON CYBER',
   Environnement: 'S.H.I.E.L.D. NETWORK',
@@ -91,6 +95,7 @@ const navIcons: Record<string, ReactNode> = {
   Jeux: <Gamepad2 />,
   Mémoire: <Brain />,
   Voix: <AudioLines />,
+  'Enregistreur vocal': <Mic />,
   Récupération: <Wrench />,
   Environnement: <Globe2 />,
   'Sentinel & Aegis': <Shield />,
@@ -323,7 +328,15 @@ type RecoveryEvent = { id: number; level: string; category: string; description:
 type RecoveryAction = 'voice_reset' | 'interaction_reset' | 'module_restart' | 'new_conversation' | 'emergency_stop' | 'incident'
 type RecoveryEventStatus = 'success' | 'unavailable' | 'failed' | 'no_active_operation'
 type VoiceProviderTest = { provider: string; status: 'connected' | 'configuration_required' | 'disabled' | 'error'; detail: string }
+type VoiceStatus = 'inactif' | 'connexion' | 'écoute' | 'transcription' | 'réflexion' | 'synthèse' | 'parole' | 'interrompu' | 'erreur'
 type VoiceServiceStatus = {
+  wake_word: { state: string; detail: string }
+  wake_engine: {
+    state: string
+    wake_word: string
+    double_clap: string
+    passive_microphone: boolean
+  }
   stt: {
     google: { configured: boolean; state: string }
     deepgram: { configured: boolean; state: string }
@@ -473,7 +486,7 @@ function App() {
   const [backendError, setBackendError] = useState('')
   const [recoveryNotice, setRecoveryNotice] = useState('')
   const [recoveryEvents, setRecoveryEvents] = useState<RecoveryEvent[]>([])
-  const [voiceStatus, setVoiceStatus] = useState<'inactif' | 'connexion' | 'écoute' | 'transcription' | 'réflexion' | 'synthèse' | 'parole' | 'erreur'>('inactif')
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('inactif')
   const [voiceError, setVoiceError] = useState('')
   const [voiceMode, setVoiceMode] = useState(
     () => localStorage.getItem('atlas.voice.autoSpeak') === 'true',
@@ -511,15 +524,52 @@ function App() {
     const saved = localStorage.getItem('atlas.voice.sttProvider')
     return saved === 'google' || saved === 'deepgram' || saved === 'local' ? saved : 'browser'
   })
+  const [remoteSttConsentProvider, setRemoteSttConsentProvider] = useState<
+    'browser' | 'google' | 'deepgram' | ''
+  >(() => {
+    const saved = localStorage.getItem('atlas.voice.remoteSttConsentProvider')
+    return saved === 'browser' || saved === 'google' || saved === 'deepgram' ? saved : ''
+  })
   const [ttsProvider, setTtsProvider] = useState<'browser' | 'elevenlabs' | 'google' | 'cartesia' | 'local'>(() => {
     const saved = localStorage.getItem('atlas.voice.ttsProvider')
-    return saved === 'elevenlabs' || saved === 'google' || saved === 'cartesia' || saved === 'local' ? saved : 'browser'
+    return saved === 'browser' || saved === 'elevenlabs' || saved === 'google' || saved === 'cartesia' || saved === 'local' ? saved : 'local'
   })
   const [transcriptRetention, setTranscriptRetention] = useState(
     () => localStorage.getItem('atlas.voice.retainTranscripts') !== 'false',
   )
   const [voiceServiceStatus, setVoiceServiceStatus] = useState<VoiceServiceStatus | null>(null)
   const [voiceProviderTests, setVoiceProviderTests] = useState<Record<string, VoiceProviderTest>>({})
+  const [microphoneMuted, setMicrophoneMuted] = useState(
+    () => localStorage.getItem('atlas.voice.microphoneMuted') === 'true',
+  )
+  const [privateVoiceMode, setPrivateVoiceMode] = useState(
+    () => localStorage.getItem('atlas.voice.privateMode') === 'true',
+  )
+  const [recorderStatus, setRecorderStatus] = useState<VoiceRecorderStatus>('idle')
+  const [recorderStartRequestId, setRecorderStartRequestId] = useState(0)
+  const [recorderStopRequestId, setRecorderStopRequestId] = useState(0)
+  const [recorderControlRequest, setRecorderControlRequest] = useState<{
+    id: number
+    action: 'pause' | 'resume' | 'stop' | 'cancel' | 'play'
+  } | null>(null)
+  const [recorderSearchRequest, setRecorderSearchRequest] = useState<{
+    id: number
+    query: string
+  } | null>(null)
+  const [doubleClapWakeActive, setDoubleClapWakeActive] = useState(false)
+  const [doubleClapWakePending, setDoubleClapWakePending] = useState(false)
+  const [doubleClapThreshold, setDoubleClapThreshold] = useState(() => {
+    const saved = Number(localStorage.getItem('atlas.voice.doubleClapThreshold'))
+    return Number.isFinite(saved) && saved >= 0.08 && saved <= 0.8 ? saved : 0.18
+  })
+  const [bargeInEnabled, setBargeInEnabled] = useState(
+    () => localStorage.getItem('atlas.voice.bargeIn') === 'true',
+  )
+  const [bargeInSensitivity, setBargeInSensitivity] = useState(() => {
+    const saved = Number(localStorage.getItem('atlas.voice.bargeInSensitivity'))
+    return Number.isFinite(saved) && saved >= 0.01 && saved <= 0.15 ? saved : 0.035
+  })
+  const [bargeInActive, setBargeInActive] = useState(false)
   const [strategyTitle, setStrategyTitle] = useState('')
   const [strategySituation, setStrategySituation] = useState('')
   const [strategyObjective, setStrategyObjective] = useState('')
@@ -587,6 +637,10 @@ function App() {
   const voiceDraftRef = useRef(false)
   const continuousConversationRef = useRef(continuousConversation)
   continuousConversationRef.current = continuousConversation
+  const microphoneMutedRef = useRef(microphoneMuted)
+  microphoneMutedRef.current = microphoneMuted
+  const privateVoiceModeRef = useRef(privateVoiceMode)
+  privateVoiceModeRef.current = privateVoiceMode
   const voiceSilenceTimerRef = useRef<number | null>(null)
   const voiceSubmissionSessionRef = useRef<number | null>(null)
   const voiceEndedSessionRef = useRef<number | null>(null)
@@ -597,6 +651,11 @@ function App() {
   const voiceActivityAnalyserRef = useRef<AnalyserNode | null>(null)
   const voiceActivityFrameRef = useRef<number | null>(null)
   const voiceActivityMonitorActiveRef = useRef(false)
+  const doubleClapWakeRef = useRef<DoubleClapWakeHandle | null>(null)
+  const bargeInMonitorRef = useRef<BargeInMonitorHandle | null>(null)
+  const doubleClapRequestRef = useRef(0)
+  const bargeInRequestRef = useRef(0)
+  const ttsPlaybackActiveRef = useRef(false)
   const activeOperationsRef = useRef(new Map<string, ActiveOperation>())
   const voiceSessionRef = useRef(0)
   const speechSessionRef = useRef(0)
@@ -858,7 +917,7 @@ function App() {
     }
   }
 
-  async function testVoiceProvider(name: 'google' | 'deepgram' | 'elevenlabs' | 'google_tts' | 'cartesia') {
+  async function testVoiceProvider(name: 'google' | 'deepgram' | 'elevenlabs' | 'google_tts' | 'cartesia' | 'local') {
     try {
       const result = await request(`/api/voice/providers/${name}/test`, {
         method: 'POST',
@@ -1012,6 +1071,9 @@ function App() {
   async function resetVoiceModule(restart = false) {
     voiceSessionRef.current += 1
     speechSessionRef.current += 1
+    ttsPlaybackActiveRef.current = false
+    stopBargeInMonitor()
+    stopDoubleClapWake()
     stopVoiceActivityMonitor()
     continuousConversationRef.current = false
     setContinuousConversationState(false)
@@ -1059,6 +1121,8 @@ function App() {
 
   async function emergencyInterrupt() {
     setRecoveryNotice('Interruption d’urgence locale appliquée; verrouillage backend en cours de vérification.')
+    stopDoubleClapWake()
+    setRecorderStopRequestId((current) => current + 1)
     const voiceReset = resetVoiceModule(false)
     const cancellation = cancelInteraction('Arrêt d’urgence')
     try {
@@ -1085,7 +1149,305 @@ function App() {
     }
   }
 
+  const stopDoubleClapWake = useCallback(() => {
+    doubleClapRequestRef.current += 1
+    const detector = doubleClapWakeRef.current
+    doubleClapWakeRef.current = null
+    setDoubleClapWakeActive(false)
+    setDoubleClapWakePending(false)
+    if (detector) {
+      void detector.stop().catch((failure: unknown) => {
+        setVoiceError(`Arrêt de la veille locale échoué: ${(failure as Error).message}`)
+      })
+    }
+  }, [])
+
+  const stopBargeInMonitor = useCallback(() => {
+    bargeInRequestRef.current += 1
+    const monitor = bargeInMonitorRef.current
+    bargeInMonitorRef.current = null
+    setBargeInActive(false)
+    if (monitor) {
+      void monitor.stop().catch((failure: unknown) => {
+        setVoiceError(`Arrêt de la détection de prise de parole échoué: ${(failure as Error).message}`)
+      })
+    }
+  }, [])
+
+  async function startBargeInMonitoring(session: number) {
+    if (
+      !bargeInEnabled
+      || !continuousConversationRef.current
+      || microphoneMutedRef.current
+      || privateVoiceModeRef.current
+    ) return
+    if (
+      doubleClapWakeRef.current !== null
+      || recorderStatus === 'recording'
+      || recorderStatus === 'paused'
+    ) {
+      setRecoveryNotice('Détection d’interruption vocale suspendue pendant l’utilisation d’un autre microphone.')
+      return
+    }
+    const requestId = ++bargeInRequestRef.current
+    try {
+      const monitor = await startBargeInMonitor(() => {
+        const activeMonitor = bargeInMonitorRef.current
+        bargeInMonitorRef.current = null
+        setBargeInActive(false)
+        void (activeMonitor?.stop() ?? Promise.resolve()).then(() => {
+          if (
+            requestId !== bargeInRequestRef.current
+            || !bargeInEnabled
+            || session !== speechSessionRef.current
+            || !ttsPlaybackActiveRef.current
+          ) return
+          stopSpeaking(false)
+          setRecoveryNotice('Nouvelle parole détectée localement; lecture interrompue, écoute de la nouvelle intervention.')
+          window.setTimeout(() => {
+            if (
+              continuousConversationRef.current
+              && voiceEnabled
+              && !microphoneMutedRef.current
+              && !privateVoiceModeRef.current
+            ) void startListening()
+          }, 250)
+        }).catch((failure: unknown) => {
+          setVoiceError(`Interruption vocale locale échouée: ${(failure as Error).message}`)
+        })
+      }, bargeInSensitivity)
+      if (
+        requestId !== bargeInRequestRef.current
+        || session !== speechSessionRef.current
+        || !ttsPlaybackActiveRef.current
+      ) {
+        await monitor.stop()
+        return
+      }
+      bargeInMonitorRef.current = monitor
+      setBargeInActive(true)
+    } catch (failure) {
+      if (
+        requestId !== bargeInRequestRef.current
+        || session !== speechSessionRef.current
+        || !bargeInEnabled
+      ) return
+      setBargeInActive(false)
+      setRecoveryNotice(`Barge-in local indisponible; utilisez STOP AUDIO. ${(failure as Error).message}`)
+    }
+  }
+
+  async function toggleDoubleClapWake(enabled: boolean) {
+    if (!enabled) {
+      stopDoubleClapWake()
+      return
+    }
+    if (!voiceEnabled || microphoneMutedRef.current || privateVoiceModeRef.current) {
+      setRecoveryNotice('Réactivez la voix et quittez le mode privé avant d’activer l’écoute locale double-clap.')
+      return
+    }
+    if (
+      continuousConversationRef.current
+      || voiceStatus === 'écoute'
+      || voiceStatus === 'transcription'
+      || voiceStatus === 'connexion'
+    ) {
+      setRecoveryNotice('Arrêtez d’abord la reconnaissance vocale active.')
+      return
+    }
+    if (recorderStatus === 'recording' || recorderStatus === 'paused') {
+      setRecoveryNotice('Arrêtez l’enregistreur avant d’activer le détecteur double-clap.')
+      return
+    }
+    const requestId = ++doubleClapRequestRef.current
+    setDoubleClapWakePending(true)
+    try {
+      const detector = await startDoubleClapWake(() => {
+        const activeDetector = doubleClapWakeRef.current
+        doubleClapWakeRef.current = null
+        setDoubleClapWakeActive(false)
+        void (activeDetector?.stop() ?? Promise.resolve()).then(() => {
+          if (
+            requestId !== doubleClapRequestRef.current
+            || !voiceEnabled
+            || microphoneMutedRef.current
+            || privateVoiceModeRef.current
+          ) return
+          setPage('Accueil')
+          setRecoveryNotice('Double-clap détecté localement; la reconnaissance vocale démarre maintenant.')
+          changeContinuousConversation(true)
+        }).catch((failure: unknown) => {
+          setVoiceError(`Arrêt du détecteur après activation échoué: ${(failure as Error).message}`)
+        })
+      }, doubleClapThreshold)
+      if (
+        requestId !== doubleClapRequestRef.current
+        || microphoneMutedRef.current
+        || privateVoiceModeRef.current
+      ) {
+        await detector.stop()
+        return
+      }
+      doubleClapWakeRef.current = detector
+      setDoubleClapWakePending(false)
+      setDoubleClapWakeActive(true)
+      setVoiceError('')
+      setRecoveryNotice('Détection double-clap active. Le microphone reste ouvert; le signal est traité localement, sans enregistrement ni transmission.')
+    } catch (failure) {
+      if (requestId === doubleClapRequestRef.current) {
+        setDoubleClapWakePending(false)
+        setDoubleClapWakeActive(false)
+        setVoiceError(`Activation double-clap locale échouée: ${(failure as Error).message}`)
+      }
+    }
+  }
+
+  function setVoicePrivacyState(muted: boolean, privateMode: boolean) {
+    microphoneMutedRef.current = muted
+    privateVoiceModeRef.current = privateMode
+    setMicrophoneMuted(muted)
+    setPrivateVoiceMode(privateMode)
+    localStorage.setItem('atlas.voice.microphoneMuted', String(muted))
+    localStorage.setItem('atlas.voice.privateMode', String(privateMode))
+    if (muted || privateMode) {
+      stopDoubleClapWake()
+      stopBargeInMonitor()
+      stopListening()
+      stopSpeaking(false)
+      setRecorderStopRequestId((current) => current + 1)
+    }
+  }
+
+  function toggleMicrophoneMute() {
+    if (privateVoiceModeRef.current) {
+      setRecoveryNotice('Désactivez d’abord le mode privé depuis l’interface.')
+      return
+    }
+    const muted = !microphoneMutedRef.current
+    setVoicePrivacyState(muted, false)
+    setRecoveryNotice(muted
+      ? 'Microphone coupé. Seule une action dans l’interface peut le réactiver.'
+      : 'Microphone autorisé; aucune écoute ne démarre automatiquement.')
+  }
+
+  function togglePrivateVoiceMode() {
+    const enabled = !privateVoiceModeRef.current
+    setVoicePrivacyState(enabled, enabled)
+    setRecoveryNotice(enabled
+      ? 'Mode privé activé; microphone et enregistreur arrêtés. Réactivation uniquement depuis l’interface.'
+      : 'Mode privé désactivé; le microphone reste arrêté jusqu’à une activation explicite.')
+  }
+
   async function runVoiceRecoveryCommand(text: string): Promise<boolean> {
+    const interpretation = await request('/api/voice/commands/interpret', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Atlas-Voice-Request': '1',
+      },
+      body: JSON.stringify({ text }),
+    }) as {
+      matched: boolean
+      command: {
+        id: string
+        action: string
+        requires_confirmation: boolean
+        payload: string
+      } | null
+    }
+
+    if (interpretation.matched && interpretation.command) {
+      const { action, payload } = interpretation.command
+      if (action === 'emergency_stop') {
+        if (window.confirm('Confirmer l’arrêt d’urgence SENTINEL ? La voix et les interactions seront interrompues.')) {
+          await emergencyInterrupt()
+        }
+        return true
+      }
+      if (action === 'microphone_mute') {
+        setVoicePrivacyState(true, false)
+        setRecoveryNotice('Microphone coupé par commande. Utilisez l’interface pour le réactiver.')
+        return true
+      }
+      if (action === 'private_mode') {
+        setVoicePrivacyState(true, true)
+        setRecoveryNotice('Mode privé activé. Utilisez l’interface pour le quitter.')
+        return true
+      }
+      if (action === 'microphone_resume_request') {
+        if (microphoneMutedRef.current || privateVoiceModeRef.current) {
+          setRecoveryNotice('Réactivation vocale refusée en mode privé; utilisez le contrôle visible de l’interface.')
+        } else {
+          changeContinuousConversation(true)
+        }
+        return true
+      }
+      if (action === 'interrupt_speech') {
+        stopSpeaking(false)
+        setRecoveryNotice('Synthèse vocale interrompue.')
+        return true
+      }
+      if (action === 'standby') {
+        stopSpeaking(false)
+        stopListening()
+        setRecorderStopRequestId((current) => current + 1)
+        setRecoveryNotice('Voix en veille. Aucun service backend ni système externe n’a été arrêté.')
+        return true
+      }
+      if (action === 'shutdown_request') {
+        if (window.confirm('Cette commande ne peut arrêter que la voix, l’écoute et l’enregistrement local. Aucun service backend ou ordinateur ne sera éteint. Continuer ?')) {
+          stopSpeaking(false)
+          stopListening()
+          setRecorderStopRequestId((current) => current + 1)
+          setRecoveryNotice('Voix et enregistrement arrêtés. L’arrêt complet du système n’est pas disponible par commande vocale.')
+        }
+        return true
+      }
+      if (action === 'wake') {
+        setPage('Accueil')
+        setRecoveryNotice('Commande reçue. Le mot de réveil ne fonctionne que pendant une écoute explicitement activée.')
+        return true
+      }
+      if (action === 'recording_start') {
+        setPage('Enregistreur vocal')
+        setRecorderStartRequestId((current) => current + 1)
+        return true
+      }
+      if (action === 'recording_search') {
+        setRecorderSearchRequest((current) => ({
+          id: (current?.id ?? 0) + 1,
+          query: payload,
+        }))
+        setPage('Enregistreur vocal')
+        return true
+      }
+      if (action === 'recording_play_last') {
+        setPage('Enregistreur vocal')
+        setRecorderControlRequest((current) => ({
+          id: (current?.id ?? 0) + 1,
+          action: 'play',
+        }))
+        return true
+      }
+      if (
+        action === 'recording_pause'
+        || action === 'recording_resume'
+        || action === 'recording_stop'
+        || action === 'recording_cancel'
+      ) {
+        const control = action === 'recording_pause' ? 'pause'
+          : action === 'recording_resume' ? 'resume'
+          : action === 'recording_stop' ? 'stop'
+          : 'cancel'
+        setRecorderControlRequest((current) => ({
+          id: (current?.id ?? 0) + 1,
+          action: control,
+        }))
+        setPage('Enregistreur vocal')
+        return true
+      }
+    }
+
     const command = normalizeRecoveryCommand(text)
     if (['annule l interaction', 'annule interaction', 'arrête l interaction', 'stop interaction'].includes(command)) {
       await cancelInteraction('Commande vocale: annulation interaction')
@@ -1635,6 +1997,8 @@ function App() {
     if (
       !continuousConversationRef.current
       || !voiceEnabled
+      || microphoneMutedRef.current
+      || privateVoiceModeRef.current
       || (page !== 'Accueil' && page !== 'Conversations')
     ) return
     if (chatSubmissionLockRef.current) {
@@ -1646,6 +2010,8 @@ function App() {
       if (
         !continuousConversationRef.current
         || !voiceEnabled
+        || microphoneMutedRef.current
+        || privateVoiceModeRef.current
         || (page !== 'Accueil' && page !== 'Conversations')
         || recognitionRef.current
         || googleRecognitionRef.current
@@ -1654,7 +2020,7 @@ function App() {
     }, 200)
   }
 
-  function stopListening(preserveContinuous = false) {
+  function stopListening(preserveContinuous = false, abort = false) {
     stopVoiceActivityMonitor()
     if (!preserveContinuous && continuousConversationRef.current) {
       continuousConversationRef.current = false
@@ -1667,12 +2033,22 @@ function App() {
     voiceEndedSessionRef.current = null
     voiceTranscriptReadyRef.current = false
     if (googleRecognitionRef.current) {
-      googleRecognitionRef.current.stop()
-      setVoiceStatus('transcription')
+      if (abort) {
+        googleRecognitionRef.current.abort()
+        googleRecognitionRef.current = null
+        microphoneStreamRef.current?.getTracks().forEach((track) => track.stop())
+        microphoneStreamRef.current = null
+        voiceSessionRef.current += 1
+        setVoiceStatus('inactif')
+      } else {
+        googleRecognitionRef.current.stop()
+        setVoiceStatus('transcription')
+      }
       return
     }
     voiceSessionRef.current += 1
-    recognitionRef.current?.stop()
+    if (abort) recognitionRef.current?.abort()
+    else recognitionRef.current?.stop()
     recognitionRef.current = null
     microphoneStreamRef.current?.getTracks().forEach((track) => track.stop())
     microphoneStreamRef.current = null
@@ -1680,6 +2056,18 @@ function App() {
   }
 
   async function startListening() {
+    if (microphoneMutedRef.current || privateVoiceModeRef.current) {
+      setRecoveryNotice('Le microphone est désactivé; réactivez-le depuis l’interface.')
+      return
+    }
+    if (sttProvider !== 'local' && remoteSttConsentProvider !== sttProvider) {
+      setVoiceError(
+        'Autorisez explicitement le traitement audio pour le moteur STT sélectionné avant d’activer le microphone.',
+      )
+      setVoiceStatus('erreur')
+      return
+    }
+    stopDoubleClapWake()
     if (recognitionRef.current || googleRecognitionRef.current) return
     const session = ++voiceSessionRef.current
     voiceEndedSessionRef.current = null
@@ -1892,11 +2280,23 @@ function App() {
   }
 
   function stopSpeaking(resumeListening = true) {
+    const interrupted = ttsPlaybackActiveRef.current
+      || voiceStatus === 'parole'
+      || voiceStatus === 'synthèse'
+    ttsPlaybackActiveRef.current = false
+    stopBargeInMonitor()
     speechSessionRef.current += 1
     ttsAbortRef.current?.abort()
     ttsAbortRef.current = null
     window.speechSynthesis?.cancel()
-    setVoiceStatus((current) => current === 'écoute' || current === 'transcription' ? current : 'inactif')
+    if (interrupted) {
+      setVoiceStatus('interrompu')
+      window.setTimeout(() => {
+        setVoiceStatus((current) => current === 'interrompu' ? 'inactif' : current)
+      }, 650)
+    } else {
+      setVoiceStatus((current) => current === 'écoute' || current === 'transcription' ? current : 'inactif')
+    }
     if (resumeListening) resumeContinuousListening()
   }
 
@@ -1905,12 +2305,45 @@ function App() {
       setVoiceError('F.R.I.D.A.Y. VOICE est désactivé dans les paramètres.')
       return
     }
-    if (ttsProvider === 'local') {
-      setVoiceError('Service vocal non configuré: moteur TTS local non installé.')
-      setVoiceStatus('erreur')
-      return
-    }
-    if (ttsProvider === 'elevenlabs' || ttsProvider === 'google' || ttsProvider === 'cartesia') {
+    if (ttsProvider === 'local' || ttsProvider === 'elevenlabs' || ttsProvider === 'google' || ttsProvider === 'cartesia') {
+      if (ttsProvider === 'local' && voiceProviderTests.local?.status !== 'connected') {
+        setVoiceError('Piper local n’est pas prêt. Testez-le dans les paramètres; le navigateur ne sera pas utilisé automatiquement.')
+        setVoiceStatus('erreur')
+        return
+      }
+      if (ttsProvider === 'local') {
+        const controller = new AbortController()
+        ttsAbortRef.current?.abort()
+        ttsAbortRef.current = controller
+        const session = ++speechSessionRef.current
+        setVoiceStatus('synthèse')
+        setVoiceError('')
+        void playElevenLabsStream(text, voiceLanguage, rate, volume, controller.signal, () => {
+          if (session === speechSessionRef.current) {
+            ttsPlaybackActiveRef.current = true
+            setVoiceStatus('parole')
+            void startBargeInMonitoring(session)
+          }
+        }, 'local').then(() => {
+          if (session === speechSessionRef.current) {
+            ttsPlaybackActiveRef.current = false
+            stopBargeInMonitor()
+            setVoiceStatus('inactif')
+            resumeContinuousListening()
+          }
+        }).catch((error) => {
+          if (controller.signal.aborted || session !== speechSessionRef.current) return
+          ttsPlaybackActiveRef.current = false
+          stopBargeInMonitor()
+          const detail = `Synthèse locale échouée: ${(error as Error).message}`
+          setVoiceError(detail)
+          setVoiceStatus('erreur')
+          void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'failed', detail)
+        }).finally(() => {
+          if (ttsAbortRef.current === controller) ttsAbortRef.current = null
+        })
+        return
+      }
       const testName = ttsProvider === 'google' ? 'google_tts' : ttsProvider
       if (voiceProviderTests[testName]?.status !== 'connected') {
         setVoiceError(`Testez d’abord la connexion ${ttsProvider} depuis les paramètres.`)
@@ -1929,15 +2362,23 @@ function App() {
       setVoiceStatus('synthèse')
       setVoiceError('')
       void playElevenLabsStream(text, voiceLanguage, rate, volume, controller.signal, () => {
-        if (session === speechSessionRef.current) setVoiceStatus('parole')
+        if (session === speechSessionRef.current) {
+          ttsPlaybackActiveRef.current = true
+          setVoiceStatus('parole')
+          void startBargeInMonitoring(session)
+        }
       }, ttsProvider).then(() => {
         if (session === speechSessionRef.current) {
+          ttsPlaybackActiveRef.current = false
+          stopBargeInMonitor()
           setVoiceStatus('inactif')
           resumeContinuousListening()
         }
       }).catch((error) => {
         if (controller.signal.aborted) return
         if (session !== speechSessionRef.current) return
+        ttsPlaybackActiveRef.current = false
+        stopBargeInMonitor()
         const detail = `Synthèse ${ttsProvider} échouée: ${(error as Error).message}`
         setVoiceError(detail)
         setVoiceStatus('erreur')
@@ -1972,16 +2413,24 @@ function App() {
     }
     utterance.voice = selected
     utterance.onstart = () => {
-      if (session === speechSessionRef.current) setVoiceStatus('parole')
+      if (session === speechSessionRef.current) {
+        ttsPlaybackActiveRef.current = true
+        setVoiceStatus('parole')
+        void startBargeInMonitoring(session)
+      }
     }
     utterance.onend = () => {
       if (session === speechSessionRef.current) {
+        ttsPlaybackActiveRef.current = false
+        stopBargeInMonitor()
         setVoiceStatus('inactif')
         resumeContinuousListening()
       }
     }
     utterance.onerror = (event) => {
       if (session !== speechSessionRef.current) return
+      ttsPlaybackActiveRef.current = false
+      stopBargeInMonitor()
       setVoiceError(`Lecture vocale interrompue: ${event.error}`)
       setVoiceStatus('erreur')
       void recordRecoveryEvent('incident', 'ATLAS VOICE', 'failed', `Erreur TTS: ${event.error}`)
@@ -2017,6 +2466,27 @@ function App() {
     localStorage.setItem('atlas.voice.sttProvider', value)
   }
 
+  function changeRemoteSttConsent(enabled: boolean) {
+    if (
+      !enabled
+      && (
+        recognitionRef.current
+        || googleRecognitionRef.current
+        || microphoneStreamRef.current
+        || voiceStatus === 'connexion'
+        || voiceStatus === 'écoute'
+        || voiceStatus === 'transcription'
+      )
+    ) stopListening(false, true)
+    const approvedProvider = enabled && sttProvider !== 'local' ? sttProvider : ''
+    setRemoteSttConsentProvider(approvedProvider)
+    if (approvedProvider) {
+      localStorage.setItem('atlas.voice.remoteSttConsentProvider', approvedProvider)
+    } else {
+      localStorage.removeItem('atlas.voice.remoteSttConsentProvider')
+    }
+  }
+
   function changeTtsProvider(value: 'browser' | 'elevenlabs' | 'google' | 'cartesia' | 'local') {
     stopSpeaking(false)
     setTtsProvider(value)
@@ -2028,6 +2498,12 @@ function App() {
     localStorage.setItem('atlas.voice.retainTranscripts', String(enabled))
   }
 
+  function changeBargeInEnabled(enabled: boolean) {
+    setBargeInEnabled(enabled)
+    localStorage.setItem('atlas.voice.bargeIn', String(enabled))
+    if (!enabled) stopBargeInMonitor()
+  }
+
   function changeAutoSpeak(enabled: boolean) {
     if (!enabled && continuousConversationRef.current) changeContinuousConversation(false)
     setVoiceMode(enabled)
@@ -2037,6 +2513,10 @@ function App() {
   function changeContinuousConversation(enabled: boolean) {
     if (!enabled) {
       stopListening()
+      return
+    }
+    if (microphoneMutedRef.current || privateVoiceModeRef.current) {
+      setRecoveryNotice('Activez le microphone depuis l’interface avant de lancer l’écoute continue.')
       return
     }
     continuousConversationRef.current = true
@@ -2079,6 +2559,7 @@ function App() {
     setVoiceEnabled(enabled)
     localStorage.setItem('atlas.voice.enabled', String(enabled))
     if (!enabled) {
+      stopDoubleClapWake()
       changeAutoSpeak(false)
       stopListening()
       stopSpeaking(false)
@@ -2090,6 +2571,14 @@ function App() {
       ? voice.lang.toLowerCase().replace('_', '-').startsWith('en-gb')
       : voice.lang.toLowerCase().replace('_', '-').startsWith('fr'),
   )
+
+  useEffect(() => {
+    const stopWhenHidden = () => {
+      if (document.visibilityState === 'hidden') stopDoubleClapWake()
+    }
+    document.addEventListener('visibilitychange', stopWhenHidden)
+    return () => document.removeEventListener('visibilitychange', stopWhenHidden)
+  }, [stopDoubleClapWake])
 
   useEffect(() => {
     void checkAuthSession()
@@ -2128,19 +2617,21 @@ function App() {
     }
   }, [page])
 
+  const stopListeningEvent = useEffectEvent(stopListening)
+  const stopSpeakingEvent = useEffectEvent(stopSpeaking)
+
   useEffect(() => {
     const stopBackgroundVoice = () => {
-      if (
-        document.visibilityState === 'hidden'
-        && (continuousConversationRef.current || recognitionRef.current || googleRecognitionRef.current)
-      ) {
-        stopListening()
-        stopSpeaking(false)
+      if (document.visibilityState === 'hidden') {
+        stopDoubleClapWake()
+        stopBargeInMonitor()
+        stopListeningEvent()
+        stopSpeakingEvent(false)
       }
     }
     document.addEventListener('visibilitychange', stopBackgroundVoice)
     return () => document.removeEventListener('visibilitychange', stopBackgroundVoice)
-  }, [])
+  }, [stopBargeInMonitor, stopDoubleClapWake])
 
   useEffect(
     () => subscribeToEnvironment(`${API}/api/health`, setEnvironment),
@@ -2858,10 +3349,17 @@ function App() {
     await loadSavedGames()
   }
 
-  const navItems = ['Accueil', 'Conversations', 'Organisation', 'Intelligence', 'Stratégie', 'Jeux', 'Mémoire', 'Voix', 'Récupération', 'Environnement', 'A.T.L.A.S. MUSIC', 'A.T.L.A.S. TRANSLATE', 'A.T.L.A.S. DESKTOP', 'Sentinel & Aegis', 'Cyber', 'World Scout', 'Centre de contrôle', 'Paramètres']
+  const navItems = ['Accueil', 'Conversations', 'Organisation', 'Intelligence', 'Stratégie', 'Jeux', 'Mémoire', 'Voix', 'Enregistreur vocal', 'Récupération', 'Environnement', 'A.T.L.A.S. MUSIC', 'A.T.L.A.S. TRANSLATE', 'A.T.L.A.S. DESKTOP', 'Sentinel & Aegis', 'Cyber', 'World Scout', 'Centre de contrôle', 'Paramètres']
+  const voicePlaybackActive = voiceStatus === 'parole' || voiceStatus === 'synthèse'
   const visualState: AtlasVisualState =
     status?.emergency_stop ? 'emergency'
+      : privateVoiceMode ? 'privacy'
+      : microphoneMuted ? 'muted'
+      : recorderStatus === 'recording' ? 'recording'
+      : recorderStatus === 'paused' ? 'paused'
+      : doubleClapWakeActive || doubleClapWakePending ? 'standby'
       : backendError || voiceStatus === 'erreur' ? 'error'
+      : voiceStatus === 'interrompu' ? 'interrupted'
       : voiceStatus === 'écoute' ? 'listening'
       : voiceStatus === 'transcription' ? 'transcribing'
       : voiceStatus === 'connexion' || voiceStatus === 'synthèse' ? 'synthesizing'
@@ -3075,8 +3573,20 @@ function App() {
           />
           <div className="system-state">
             <span className={`state-dot ${loading || voiceStatus === 'parole' || voiceStatus === 'synthèse' ? 'processing' : ''}`} />
-            {voiceStatus === 'écoute' ? 'ÉCOUTE' : voiceStatus === 'transcription' ? 'TRANSCRIPTION' : voiceStatus === 'synthèse' ? 'SYNTHÈSE' : voiceStatus === 'connexion' ? 'CONNEXION VOCALE' : voiceStatus === 'parole' ? 'PAROLE' : voiceStatus === 'réflexion' || loading ? 'TRAITEMENT' : voiceStatus === 'erreur' ? 'ERREUR VOCALE' : status?.emergency_stop ? 'ARRÊT D’URGENCE' : 'INACTIF'}
+            {voiceStatus === 'écoute' ? 'ÉCOUTE' : voiceStatus === 'transcription' ? 'TRANSCRIPTION' : voiceStatus === 'synthèse' ? 'SYNTHÈSE' : voiceStatus === 'connexion' ? 'CONNEXION VOCALE' : voiceStatus === 'parole' ? 'PAROLE' : voiceStatus === 'interrompu' ? 'INTERRUPTION' : voiceStatus === 'réflexion' || loading ? 'TRAITEMENT' : voiceStatus === 'erreur' ? 'ERREUR VOCALE' : status?.emergency_stop ? 'ARRÊT D’URGENCE' : 'INACTIF'}
           </div>
+          {voicePlaybackActive && (
+            <button
+              type="button"
+              className="voice-listening-stop"
+              aria-label="Interrompre immédiatement la réponse vocale"
+              title="Couper immédiatement la parole"
+              onClick={() => stopSpeaking()}
+            >
+              <VolumeX size={16} aria-hidden="true" />
+              <span>STOP AUDIO</span>
+            </button>
+          )}
           {(voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion') && (
             <button
               type="button"
@@ -3110,6 +3620,22 @@ function App() {
               ? <ShieldOff size={21} strokeWidth={2} aria-hidden="true" />
               : <ShieldAlert size={21} strokeWidth={2} aria-hidden="true" />}
           </button>
+          {(recorderStatus === 'recording' || recorderStatus === 'paused' || recorderStatus === 'saving') && (
+            <button
+              type="button"
+              className={`recorder-global-indicator ${recorderStatus}`}
+              onClick={() => setPage('Enregistreur vocal')}
+              aria-label={`Enregistreur vocal ${recorderStatus === 'recording' ? 'actif' : recorderStatus === 'paused' ? 'en pause' : 'en cours de sauvegarde'}`}
+            >
+              <span aria-hidden="true" />
+              {recorderStatus === 'recording' ? 'REC' : recorderStatus === 'paused' ? 'REC PAUSE' : 'REC SAVE'}
+            </button>
+          )}
+          {doubleClapWakeActive && (
+            <button type="button" className="wake-listening-indicator" onClick={() => setPage('Voix')}>
+              DOUBLE-CLAP · MICRO ACTIF
+            </button>
+          )}
           <IconButton
             className="top-icon-button theme-toggle"
             label={themeToggleLabel}
@@ -3128,6 +3654,20 @@ function App() {
           active={page === 'A.T.L.A.S. TRANSLATE'}
         />
         <DesktopModule ref={desktopModuleRef} active={page === 'A.T.L.A.S. DESKTOP'} />
+        <VoiceRecorderModule
+          active={page === 'Enregistreur vocal'}
+          startRequestId={recorderStartRequestId}
+          stopRequestId={recorderStopRequestId}
+          controlRequest={recorderControlRequest}
+          searchRequest={recorderSearchRequest}
+          onStateChange={setRecorderStatus}
+          onBeforeRecording={() => {
+            stopDoubleClapWake()
+            stopBargeInMonitor()
+            stopListening()
+            stopSpeaking(false)
+          }}
+        />
 
         {(page === 'Accueil' || page === 'Conversations') && (
           <div className={`chat-view ${page === 'Accueil' ? 'home-chat-view' : ''}`}>
@@ -3218,7 +3758,32 @@ function App() {
                   placeholder={selectedImage ? 'Posez une question sur l’image...' : 'Saisir une commande...'}
                   rows={1}
                 />
-                <IconButton type="button" className="microphone-button" disabled={!voiceEnabled} label={loading ? 'Annuler l’interaction' : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} icon={loading || voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare /> : <Mic />} onClick={loading ? () => { void cancelInteraction() } : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? () => stopListening() : startListening} />
+                <IconButton
+                  type="button"
+                  className="microphone-button"
+                  disabled={!voiceEnabled || microphoneMuted || privateVoiceMode}
+                  label={
+                    loading ? 'Annuler l’interaction'
+                      : voicePlaybackActive ? 'Interrompre la réponse vocale'
+                      : microphoneMuted || privateVoiceMode ? 'Microphone coupé dans les contrôles de confidentialité'
+                      : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute'
+                      : continuousConversation ? 'Activer le microphone'
+                      : 'Démarrer une conversation vocale continue'
+                  }
+                  icon={
+                    loading ? <StopSquare />
+                      : voicePlaybackActive ? <VolumeX />
+                      : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare />
+                      : <Mic />
+                  }
+                  onClick={
+                    loading ? () => { void cancelInteraction() }
+                      : voicePlaybackActive ? () => stopSpeaking()
+                      : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? () => stopListening()
+                      : continuousConversation ? startListening
+                      : () => changeContinuousConversation(true)
+                  }
+                />
                 <IconButton className="send-button" type="submit" label="Envoyer" icon={<Send />} disabled={(!input.trim() && !selectedImage) || loading} />
               </form>
               {selectedImage && (
@@ -3650,8 +4215,8 @@ function App() {
                   <select value={voiceRouteMode} onChange={(event) => changeVoiceRouteMode(event.target.value as VoiceRouteMode)}>
                     <option value="browser">Compatibilité navigateur</option>
                     <option value="cloud">Cloud</option>
-                    <option value="local" disabled>Local — moteur non installé</option>
-                    <option value="hybrid" disabled>Hybride — moteur local requis</option>
+                    <option value="local" disabled>Local — STT non disponible</option>
+                    <option value="hybrid" disabled>Hybride — STT local requis</option>
                   </select>
                 </label>
                 <label>Reconnaissance (STT)
@@ -3659,9 +4224,11 @@ function App() {
                     <option value="browser">Moteur navigateur</option>
                     <option value="google">Google Cloud Speech-to-Text</option>
                     <option value="deepgram">Deepgram (transcription après capture)</option>
-                    <option value="local" disabled>Local — non disponible</option>
+                    <option value="local" disabled>STT local — non disponible</option>
                   </select>
                 </label>
+                <label><input type="checkbox" checked={remoteSttConsentProvider === sttProvider} disabled={sttProvider === 'local'} onChange={(event) => changeRemoteSttConsent(event.target.checked)} /> J’autorise l’envoi de l’audio au moteur STT sélectionné</label>
+                <p>Le moteur navigateur peut traiter l’audio à distance. La capture vocale de conversation reste bloquée sans autorisation; l’enregistreur est séparé.</p>
                 <p>Google Cloud : {voiceProviderTests.google?.status || voiceServiceStatus?.stt.google.state || 'non vérifié'}</p>
                 <button onClick={() => { void testVoiceProvider('google') }}>TESTER LA CONNEXION GOOGLE</button>
                 {voiceProviderTests.google && <p>{voiceProviderTests.google.detail}</p>}
@@ -3677,19 +4244,22 @@ function App() {
                     <option value="elevenlabs">ElevenLabs</option>
                     <option value="google">Google Cloud Text-to-Speech</option>
                     <option value="cartesia">Cartesia</option>
-                    <option value="local" disabled>Local — non disponible</option>
+                    <option value="local">Piper local (sans cloud)</option>
                   </select>
                 </label>
                 <p>ElevenLabs : {voiceProviderTests.elevenlabs?.status || voiceServiceStatus?.tts.elevenlabs.state || 'non vérifié'}</p>
                 <p>Google TTS : {voiceProviderTests.google_tts?.status || voiceServiceStatus?.tts.google.state || 'non vérifié'}</p>
                 <p>Cartesia : {voiceProviderTests.cartesia?.status || voiceServiceStatus?.tts.cartesia.state || 'non vérifié'}</p>
-                <p>Profil {voiceLanguage}: {ttsProvider !== 'browser' && ttsProvider !== 'local' && voiceServiceStatus?.tts[ttsProvider].voices[voiceLanguage] ? 'voix configurée côté serveur' : 'identifiant de voix à configurer pour ce fournisseur'}</p>
+                <p>Piper local : {voiceProviderTests.local?.status || voiceServiceStatus?.tts.local.state || 'non vérifié'}</p>
+                <p>Profil {voiceLanguage}: {ttsProvider === 'local' ? 'modèle Piper local' : ttsProvider !== 'browser' && voiceServiceStatus?.tts[ttsProvider].voices[voiceLanguage] ? 'voix configurée côté serveur' : ttsProvider === 'browser' ? 'voix système/navigateur' : 'identifiant de voix à configurer pour ce fournisseur'}</p>
                 <button onClick={() => { void testVoiceProvider('elevenlabs') }}>TESTER LA CONNEXION ELEVENLABS</button>
                 {voiceProviderTests.elevenlabs && <p>{voiceProviderTests.elevenlabs.detail}</p>}
                 <button onClick={() => { void testVoiceProvider('google_tts') }}>TESTER GOOGLE TTS</button>
                 {voiceProviderTests.google_tts && <p>{voiceProviderTests.google_tts.detail}</p>}
                 <button onClick={() => { void testVoiceProvider('cartesia') }}>TESTER CARTESIA</button>
                 {voiceProviderTests.cartesia && <p>{voiceProviderTests.cartesia.detail}</p>}
+                <button onClick={() => { void testVoiceProvider('local') }}>TESTER PIPER LOCAL</button>
+                {voiceProviderTests.local && <p>{voiceProviderTests.local.detail}</p>}
                 <button onClick={() => speakText(voiceLanguage === 'fr-FR' ? 'Bonjour. Ceci est un test vocal réel de F.R.I.D.A.Y.' : 'Hello. This is a real F.R.I.D.A.Y. voice test.')}>
                   TESTER LA SYNTHÈSE RÉELLE
                 </button>
@@ -3698,17 +4268,100 @@ function App() {
             <section className="voice-grid">
               <article className="voice-status-card">
                 <h2>État vocal</h2>
-                <strong className={`voice-state ${voiceStatus === 'erreur' ? 'error' : ''}`}>{voiceStatus.toUpperCase()}</strong>
-                <p>{voiceError || 'Le microphone n’est activé qu’à votre demande. Aucun fichier audio n’est conservé.'}</p>
+                <strong className={`voice-state ${voiceStatus === 'erreur' ? 'error' : voiceStatus === 'interrompu' ? 'interrupted' : ''}`}>{voiceStatus.toUpperCase()}</strong>
+                <p>{voiceError || 'Le microphone de conversation ne démarre qu’à votre demande. L’enregistreur est séparé et persiste uniquement après un consentement explicite.'}</p>
+                <p>Microphone: {microphoneMuted ? 'coupé' : 'autorisé, sans écoute automatique'} · Mode privé: {privateVoiceMode ? 'actif' : 'inactif'}</p>
+                {voiceServiceStatus?.wake_word && <p>Activation « A.T.L.A.S. » : {voiceServiceStatus.wake_word.state}. {voiceServiceStatus.wake_word.detail}</p>}
+                <section className="double-clap-panel">
+                  <h3>Réveil local par double-clap</h3>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={doubleClapWakeActive || doubleClapWakePending}
+                      disabled={
+                        !voiceEnabled
+                        || microphoneMuted
+                        || privateVoiceMode
+                        || recorderStatus === 'recording'
+                        || recorderStatus === 'paused'
+                      }
+                      onChange={(event) => { void toggleDoubleClapWake(event.target.checked) }}
+                    />
+                    Activer l’écoute locale double-clap
+                  </label>
+                  <label>Seuil de détection
+                    <input
+                      type="range"
+                      min="0.08"
+                      max="0.8"
+                      step="0.02"
+                      value={doubleClapThreshold}
+                      onChange={(event) => {
+                        const threshold = Number(event.target.value)
+                        setDoubleClapThreshold(threshold)
+                        localStorage.setItem('atlas.voice.doubleClapThreshold', String(threshold))
+                      }}
+                    />
+                  </label>
+                  <p>
+                    {doubleClapWakePending
+                      ? 'Attente de l’autorisation du navigateur; désactivez la case pour annuler cette demande.'
+                      : doubleClapWakeActive
+                      ? 'Le microphone reste ouvert, le signal est traité localement et aucun audio n’est enregistré ou envoyé. Masquer l’application arrête cette veille.'
+                      : 'Cette fonction n’écoute qu’après activation explicite. Aucun mot de réveil local n’est disponible; le microphone ne s’active pas au démarrage.'}
+                  </p>
+                  <p>La détection n’a pas encore été validée sur un microphone physique; adaptez le seuil à votre environnement.</p>
+                </section>
+                <section className="barge-in-panel">
+                  <h3>Interruption naturelle pendant la synthèse</h3>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={bargeInEnabled}
+                      onChange={(event) => changeBargeInEnabled(event.target.checked)}
+                    />
+                    Autoriser la détection locale de prise de parole
+                  </label>
+                  <label>Seuil de détection
+                    <input
+                      type="range"
+                      min="0.01"
+                      max="0.15"
+                      step="0.005"
+                      value={bargeInSensitivity}
+                      onChange={(event) => {
+                        const sensitivity = Number(event.target.value)
+                        setBargeInSensitivity(sensitivity)
+                        localStorage.setItem('atlas.voice.bargeInSensitivity', String(sensitivity))
+                      }}
+                    />
+                  </label>
+                  <p>
+                    {bargeInActive
+                      ? 'Microphone actif pendant la synthèse; analyse acoustique locale, sans sauvegarde ni transmission.'
+                      : bargeInEnabled
+                        ? 'Option activée; le microphone ne s’ouvre que pendant la réponse vocale en conversation continue.'
+                        : 'Option désactivée; aucune détection d’interruption ni ouverture dédiée du microphone.'}
+                  </p>
+                  <p>Microphone distinct du STT et de l’enregistreur; non testée sur matériel physique et susceptible de faux positifs ou d’échos.</p>
+                </section>
+                <div className="voice-privacy-controls">
+                  <button type="button" onClick={toggleMicrophoneMute}>
+                    {microphoneMuted ? 'RÉACTIVER LE MICROPHONE' : 'COUPER LE MICROPHONE'}
+                  </button>
+                  <button type="button" onClick={togglePrivateVoiceMode}>
+                    {privateVoiceMode ? 'QUITTER LE MODE PRIVÉ' : 'ACTIVER LE MODE PRIVÉ'}
+                  </button>
+                </div>
                 <div className="voice-actions">
-                  <IconButton label={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} icon={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare /> : <Mic />} disabled={!voiceEnabled} onClick={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? () => stopListening() : startListening} />
+                  <IconButton label={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} icon={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare /> : <Mic />} disabled={!voiceEnabled || microphoneMuted || privateVoiceMode} onClick={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? () => stopListening() : startListening} />
                   <IconButton label="Couper la voix" icon={<VolumeX />} onClick={() => stopSpeaking()} />
                   <IconButton label="Répéter la dernière réponse" icon={<AudioLines />} onClick={repeatLastResponse} />
                 </div>
               </article>
               <article>
                 <h2>Reconnaissance vocale</h2>
-                <p><strong>STT sélectionné:</strong> {sttProvider === 'google' ? 'Google Cloud Speech-to-Text' : sttProvider === 'deepgram' ? 'Deepgram (transcription après capture)' : sttProvider === 'local' ? 'Moteur local indisponible' : (window.SpeechRecognition || window.webkitSpeechRecognition) ? 'Service navigateur disponible' : 'SERVICE VOCAL NON CONFIGURÉ'}</p>
+                <p><strong>STT sélectionné:</strong> {sttProvider === 'google' ? 'Google Cloud Speech-to-Text' : sttProvider === 'deepgram' ? 'Deepgram (transcription après capture)' : sttProvider === 'local' ? 'STT local indisponible' : (window.SpeechRecognition || window.webkitSpeechRecognition) ? 'Service navigateur disponible' : 'SERVICE VOCAL NON CONFIGURÉ'}</p>
                 <p><strong>Langue:</strong> {voiceLanguage === 'fr-FR' ? 'Français (fr-FR)' : 'Anglais britannique (en-GB)'}</p>
                 <label>Langue vocale
                   <select value={voiceLanguage} onChange={(event) => changeVoiceLanguage(event.target.value as 'fr-FR' | 'en-GB')}>
@@ -3722,9 +4375,9 @@ function App() {
               </article>
               <article>
                 <h2>Synthèse vocale</h2>
-                <p><strong>TTS sélectionné:</strong> {ttsProvider === 'elevenlabs' ? 'ElevenLabs' : ttsProvider === 'google' ? 'Google Cloud Text-to-Speech' : ttsProvider === 'cartesia' ? 'Cartesia' : ttsProvider === 'local' ? 'Moteur local indisponible' : 'Voix navigateur'}</p>
+                <p><strong>TTS sélectionné:</strong> {ttsProvider === 'elevenlabs' ? 'ElevenLabs' : ttsProvider === 'google' ? 'Google Cloud Text-to-Speech' : ttsProvider === 'cartesia' ? 'Cartesia' : ttsProvider === 'local' ? 'Piper local (sans cloud)' : 'Voix navigateur'}</p>
                 <label><input type="checkbox" checked={voiceMode} disabled={!voiceEnabled} onChange={(event) => changeAutoSpeak(event.target.checked)} /> Lire automatiquement les réponses</label>
-                <label><input type="checkbox" checked={continuousConversation} disabled={!voiceEnabled} onChange={(event) => changeContinuousConversation(event.target.checked)} /> Conversation vocale continue (envoi après une pause, puis réécoute)</label>
+                <label><input type="checkbox" checked={continuousConversation} disabled={!voiceEnabled || microphoneMuted || privateVoiceMode} onChange={(event) => changeContinuousConversation(event.target.checked)} /> Conversation vocale continue (envoi après une pause, puis réécoute)</label>
                 <label>Voix
                   <select value={voiceURI} onChange={(event) => setVoiceURI(event.target.value)}>
                     <option value="">Voix automatique</option>
@@ -3890,10 +4543,10 @@ function App() {
                 <h2>Activation et confidentialité</h2>
                 <label><input type="checkbox" checked={voiceEnabled} onChange={(event) => toggleVoiceEnabled(event.target.checked)} /> Activer F.R.I.D.A.Y. VOICE</label>
                 <label><input type="checkbox" checked={voiceMode} disabled={!voiceEnabled} onChange={(event) => changeAutoSpeak(event.target.checked)} /> Lire automatiquement les réponses</label>
-                <label><input type="checkbox" checked={continuousConversation} disabled={!voiceEnabled} onChange={(event) => changeContinuousConversation(event.target.checked)} /> Conversation vocale continue (envoi après une pause, puis réécoute)</label>
+                <label><input type="checkbox" checked={continuousConversation} disabled={!voiceEnabled || microphoneMuted || privateVoiceMode} onChange={(event) => changeContinuousConversation(event.target.checked)} /> Conversation vocale continue (envoi après une pause, puis réécoute)</label>
                 <label><input type="checkbox" checked={transcriptRetention} onChange={(event) => changeTranscriptRetention(event.target.checked)} /> Conserver les transcriptions vocales dans la conversation</label>
-                <label><input type="checkbox" checked={autoVoiceFallback} disabled /> Basculement automatique vers un moteur local (non disponible)</label>
-                <p>Le micro démarre après votre activation, envoie la phrase à la fin de la parole et se réactive après la réponse. L’écoute s’arrête si vous quittez le chat ou masquez l’application. Aucun fichier audio n’est conservé; les transcriptions ne sont persistées que si leur conservation est activée.</p>
+                <label><input type="checkbox" checked={autoVoiceFallback} disabled /> Basculement automatique vers un STT local (non disponible)</label>
+                <p>Le micro de conversation démarre après votre activation, envoie la phrase à la fin de la parole et peut se réactiver après la réponse. L’écoute s’arrête si vous quittez le chat ou masquez l’application. L’audio n’est pas conservé par le STT; l’enregistreur local est distinct et affiche un indicateur REC visible.</p>
               </article>
               <article>
                 <h2>Mode et langue</h2>
@@ -3901,8 +4554,8 @@ function App() {
                   <select value={voiceRouteMode} onChange={(event) => changeVoiceRouteMode(event.target.value as VoiceRouteMode)}>
                     <option value="browser">Compatibilité navigateur</option>
                     <option value="cloud">Cloud</option>
-                    <option value="local" disabled>Local — non disponible</option>
-                    <option value="hybrid" disabled>Hybride — moteur local requis</option>
+                    <option value="local" disabled>Local — STT non disponible</option>
+                    <option value="hybrid" disabled>Hybride — STT local requis</option>
                   </select>
                 </label>
                 <label>Langue par défaut
@@ -3916,16 +4569,18 @@ function App() {
                     <option value="browser">Moteur navigateur</option>
                     <option value="google">Google Cloud Speech-to-Text</option>
                     <option value="deepgram">Deepgram (transcription après capture)</option>
-                    <option value="local" disabled>Local — non disponible</option>
+                    <option value="local" disabled>STT local — non disponible</option>
                   </select>
                 </label>
+                <label><input type="checkbox" checked={remoteSttConsentProvider === sttProvider} disabled={sttProvider === 'local'} onChange={(event) => changeRemoteSttConsent(event.target.checked)} /> J’autorise l’envoi de l’audio au moteur STT sélectionné</label>
+                <p>Le moteur navigateur peut traiter l’audio à distance. La capture vocale de conversation reste bloquée sans autorisation; l’enregistreur est séparé.</p>
                 <label>Synthèse TTS
                   <select value={ttsProvider} onChange={(event) => changeTtsProvider(event.target.value as 'browser' | 'elevenlabs' | 'google' | 'cartesia' | 'local')}>
                     <option value="browser">Voix navigateur</option>
                     <option value="elevenlabs">ElevenLabs</option>
                     <option value="google">Google Cloud Text-to-Speech</option>
                     <option value="cartesia">Cartesia</option>
-                    <option value="local" disabled>Local — non disponible</option>
+                    <option value="local">Piper local (sans cloud)</option>
                   </select>
                 </label>
                 <label>Volume <input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => changeVoiceVolume(Number(event.target.value))} /></label>
@@ -3943,6 +4598,8 @@ function App() {
                 <button onClick={() => { void testVoiceProvider('google_tts') }}>TESTER GOOGLE TTS</button>
                 <p>Cartesia : {voiceProviderTests.cartesia?.status || voiceServiceStatus?.tts.cartesia.state || 'non vérifié'}</p>
                 <button onClick={() => { void testVoiceProvider('cartesia') }}>TESTER CARTESIA</button>
+                <p>Piper local : {voiceProviderTests.local?.status || voiceServiceStatus?.tts.local.state || 'non vérifié'}</p>
+                <button onClick={() => { void testVoiceProvider('local') }}>TESTER PIPER LOCAL</button>
                 {Object.values(voiceProviderTests).map((test) => <p key={test.provider}>{test.detail}</p>)}
               </article>
             </section>

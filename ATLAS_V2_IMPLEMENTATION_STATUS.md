@@ -45,6 +45,10 @@ La présence de ces modules n’est pas transformée en garantie live; leurs ét
 
 ## Limites restantes
 
+- Personnalité 2.0.0 structurée et injectée, mais cohérence réelle non évaluée sur des
+  conversations live ou plusieurs fournisseurs.
+- Session vocale continue et interruption manuelle disponibles côté interface; barge-in
+  vocal, wake word local, fournisseurs STT/TTS configurés et tests matériels manquent.
 - Le CORE central n’est pas indépendant du PC.
 - Aucun serveur distant ou téléphone central n’a été déployé.
 - Les sessions persistantes sont locales à SQLite.

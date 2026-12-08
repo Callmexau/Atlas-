@@ -508,16 +508,31 @@ def test_environment_example_does_not_contain_a_populated_elevenlabs_key():
 def test_voice_status_does_not_claim_untested_cloud_engines_are_connected(monkeypatch):
     import app.main as main
     from app.config import Settings
+    from app.modules.voice import VoiceProviderTest
 
     monkeypatch.setattr(main, "get_settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr(
+        main.LocalPiperTTSProvider,
+        "configuration_status",
+        lambda self: VoiceProviderTest("local", "connected", "Piper prêt."),
+    )
     status = main.voice_status()
-    assert status["stt"]["google"]["state"] == "configuration_required"
+    assert status["stt"]["google"]["state"] == "disabled"
     assert status["stt"]["deepgram"]["state"] == "disabled"
-    assert status["tts"]["elevenlabs"]["state"] == "configuration_required"
+    assert status["tts"]["elevenlabs"]["state"] == "disabled"
     assert status["tts"]["google"]["state"] == "disabled"
     assert status["tts"]["cartesia"]["state"] == "disabled"
+    assert status["stt"]["local"] == {"configured": False, "state": "unavailable"}
+    assert status["tts"]["local"] == {"configured": True, "state": "not_tested"}
     assert status["stt"]["browser"]["state"] == "browser_dependent"
     assert status["automatic_background_listening"] == "unavailable"
+    assert status["wake_engine"]["state"] == "optional_double_clap_unverified"
+    assert status["wake_engine"]["double_clap"] == "implemented_opt_in_unverified"
+    assert status["wake_engine"]["passive_microphone"] is False
+    assert status["wake_word"]["state"] == "unavailable"
+    assert "Aucun modèle local de mot d’activation" in status["wake_word"]["detail"]
+    assert "Piper est le moteur TTS local intégré" in status["detail"]
+    assert "consentement explicite" in status["detail"]
 
 
 def test_voice_provider_test_requires_an_allowed_frontend_origin():
@@ -560,10 +575,51 @@ def test_tts_stream_reports_unconfigured_service_without_sending_audio(monkeypat
             "Origin": "http://127.0.0.1:5173",
             "X-Atlas-Voice-Request": "1",
         },
-        json={"text": "Test", "language": "fr-FR", "speed": 1},
+        json={"text": "Test", "language": "fr-FR", "speed": 1, "provider": "elevenlabs"},
     )
     assert response.status_code == 503
     assert "non configuré" in response.json()["detail"]
+
+
+def test_tts_stream_defaults_to_local_piper_without_cloud_calls(monkeypatch):
+    import app.main as main
+    from app.config import Settings
+    from app.modules.voice import VoiceAudioStream, VoiceProviderTest
+    from fastapi.testclient import TestClient
+
+    audio = bytearray(44)
+    audio[0:4] = b"RIFF"
+    audio[8:12] = b"WAVE"
+
+    async def open_local_stream(provider, text, language, speed, settings):
+        assert provider == "local"
+        assert (text, language, speed) == ("Bonjour.", "fr-FR", 1)
+        return VoiceAudioStream("audio/wav", data=bytes(audio))
+
+    monkeypatch.setattr(main, "get_settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr(
+        main.LocalPiperTTSProvider,
+        "configuration_status",
+        lambda self: VoiceProviderTest("local", "connected", "Piper prêt."),
+    )
+    monkeypatch.setattr(
+        main.voice_provider_router,
+        "open_synthesis_stream",
+        open_local_stream,
+    )
+    monkeypatch.setattr(main, "log_event", lambda *args, **kwargs: None)
+    response = TestClient(main.app).post(
+        "/api/voice/tts/stream",
+        headers={
+            "Origin": "http://127.0.0.1:5173",
+            "X-Atlas-Voice-Request": "1",
+        },
+        json={"text": "Bonjour.", "language": "fr-FR", "speed": 1},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.content == bytes(audio)
 
 
 def test_tts_stream_proxies_audio_and_closes_upstream(monkeypatch):
@@ -606,6 +662,7 @@ def test_tts_stream_proxies_audio_and_closes_upstream(monkeypatch):
         _env_file=None,
         elevenlabs_api_key="test-key",
         elevenlabs_voice_id_fr="test-voice",
+        elevenlabs_enabled=True,
     ))
     monkeypatch.setattr(main, "log_event", lambda *args, **kwargs: None)
     monkeypatch.setattr(voice.ElevenLabsProvider, "open_synthesis_stream", open_stream)
@@ -616,7 +673,7 @@ def test_tts_stream_proxies_audio_and_closes_upstream(monkeypatch):
             "Origin": "http://127.0.0.1:5173",
             "X-Atlas-Voice-Request": "1",
         },
-        json={"text": "Bonjour.", "language": "fr-FR", "speed": 1},
+        json={"text": "Bonjour.", "language": "fr-FR", "speed": 1, "provider": "elevenlabs"},
     )
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/mpeg"
@@ -638,6 +695,7 @@ def test_tts_stream_reports_upstream_failure_before_starting_audio(monkeypatch):
         _env_file=None,
         elevenlabs_api_key="test-key",
         elevenlabs_voice_id_fr="test-voice",
+        elevenlabs_enabled=True,
     ))
     monkeypatch.setattr(main, "log_event", lambda *args, **kwargs: None)
     monkeypatch.setattr(voice.ElevenLabsProvider, "open_synthesis_stream", open_stream)
@@ -648,7 +706,7 @@ def test_tts_stream_reports_upstream_failure_before_starting_audio(monkeypatch):
             "Origin": "http://127.0.0.1:5173",
             "X-Atlas-Voice-Request": "1",
         },
-        json={"text": "Bonjour.", "language": "fr-FR", "speed": 1},
+        json={"text": "Bonjour.", "language": "fr-FR", "speed": 1, "provider": "elevenlabs"},
     )
     assert response.status_code == 502
     assert response.json()["detail"] == "Impossible de joindre ElevenLabs pour la synthèse."
@@ -671,8 +729,8 @@ def test_voice_providers_report_missing_configuration_without_network_calls():
         deepgram = await DeepgramSpeechProvider(settings).test_connection()
         google_tts = await GoogleCloudTTSProvider(settings).test_connection()
         cartesia = await CartesiaTTSProvider(settings).test_connection()
-        assert google.status == "configuration_required"
-        assert eleven.status == "configuration_required"
+        assert google.status == "disabled"
+        assert eleven.status == "disabled"
         assert deepgram.status == "disabled"
         assert google_tts.status == "disabled"
         assert cartesia.status == "disabled"
@@ -830,6 +888,16 @@ def test_identity_core_is_versioned_read_only_and_exposed_by_api():
         identity = client.get("/api/identity")
         assert identity.status_code == 200
         assert identity.json()["version"] == "1.5.0"
+        personality = identity.json()["personality"]
+        assert personality["version"] == "2.0.0"
+        assert "analytique" in " ".join(personality["traits"]).casefold()
+        assert {section["id"] for section in personality["sections"]} == {
+            "conversation",
+            "reasoning",
+            "humor",
+            "relationship",
+            "context",
+        }
         assert identity.json()["creator"] == "Jaced Exaucé Jackson LOUNTADILADIO"
         assert identity.json()["creator_profile"]["usual_name"] == "Exaucé Jackson"
         assert identity.json()["creator_profile"]["birth_date"] == "1999-06-02"

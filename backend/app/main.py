@@ -28,7 +28,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
@@ -121,7 +121,9 @@ from .modules.tools import ToolAuthorizationError, tool_registry
 from .modules.weather import WeatherServiceError, weather_service
 from .modules.recovery import recovery_manager
 from .modules.guardian import guardian, idempotency_registry
-from .modules.voice import voice_provider_router
+from .modules.voice import LocalPiperTTSProvider, voice_provider_router
+from .modules.voice_commands import interpret_voice_command
+from .modules.voice_recorder import router as voice_recorder_router
 from .modules.perception import (
     MAX_IMAGE_BYTES,
     PERCEPTION_CONTEXT_INSTRUCTION,
@@ -275,6 +277,7 @@ async def app_lifespan(_app: FastAPI):
 app = FastAPI(title="A.T.L.A.S.", version="1.0.0", lifespan=app_lifespan)
 app.include_router(desktop_router)
 app.include_router(core_v2_router)
+app.include_router(voice_recorder_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:5173"],
@@ -860,6 +863,7 @@ def _voice_origin_allowed(origin: str | None) -> bool:
 @app.get("/api/voice/status")
 def voice_status():
     settings = get_settings()
+    local_tts_status = LocalPiperTTSProvider(settings).configuration_status()
     return {
         "module": "ATLAS VOICE",
         "stt": {
@@ -889,10 +893,7 @@ def voice_status():
                     else "configuration_required"
                 ),
             },
-            "local": {
-                "configured": settings.local_stt_enabled,
-                "state": "unavailable",
-            },
+            "local": {"configured": False, "state": "unavailable"},
             "browser": {"state": "browser_dependent"},
         },
         "tts": {
@@ -952,19 +953,69 @@ def voice_status():
                 ),
             },
             "local": {
-                "configured": settings.local_tts_enabled,
-                "state": "unavailable",
+                "configured": local_tts_status.status == "connected",
+                "state": (
+                    "not_tested"
+                    if local_tts_status.status == "connected"
+                    else local_tts_status.status
+                ),
             },
             "browser": {"state": "browser_dependent"},
         },
         "automatic_background_listening": "unavailable",
+        "command_registry": {
+            "state": "implemented",
+            "execution": "local deterministic phrase matching",
+            "confirmation_for_shutdown_and_emergency": True,
+            "raw_transcripts_logged": False,
+        },
+        "recorder": {
+            "state": "implemented",
+            "storage": "local filesystem with SQLite metadata",
+            "automatic_transcription": False,
+            "automatic_provider_upload": False,
+        },
+        "wake_engine": {
+            "state": "optional_double_clap_unverified",
+            "wake_word": "unavailable",
+            "double_clap": "implemented_opt_in_unverified",
+            "passive_microphone": False,
+        },
+        "wake_word": {
+            "state": "unavailable",
+            "detail": (
+                "Aucun modèle local de mot d’activation n’est implémenté. Un détecteur "
+                "double-clap local, optionnel et non validé sur matériel existe dans "
+                "l’interface; aucun microphone n’est ouvert au démarrage."
+            ),
+        },
         "detail": (
-            "Les états Cloud ne deviennent connectés qu’après un test authentifié. "
-            "Les moteurs locaux ne sont pas encore implémentés; les API navigateur "
-            "restent une option distincte. Les identifiants de voix doivent être "
-            "choisis et vérifiés par le propriétaire."
+            "Piper est le moteur TTS local intégré; le STT local reste indisponible "
+            "sans modèle et moteur de décodage compatibles. La reconnaissance du "
+            "navigateur peut transmettre l’audio à un service externe et requiert "
+            "le consentement explicite dans l’interface. Les états Cloud ne deviennent "
+            "connectés qu’après un test authentifié."
         ),
     }
+
+
+class VoiceCommandInterpretRequest(BaseModel):
+    text: str
+
+
+@app.post("/api/voice/commands/interpret")
+def interpret_voice_command_request(
+    payload: VoiceCommandInterpretRequest,
+    request: Request,
+):
+    _require_voice_origin(request)
+    require_admin_access(request)
+    if not payload.text.strip() or len(payload.text) > 1000:
+        raise HTTPException(422, "La commande vocale doit contenir de 1 à 1000 caractères.")
+    match = interpret_voice_command(payload.text)
+    if match is not None:
+        logger.info("Voice command interpreted: id=%s", match["id"])
+    return {"matched": match is not None, "command": match}
 
 
 @app.post("/api/voice/providers/{provider}/test")
@@ -974,7 +1025,7 @@ async def test_voice_provider(
     db: Session = Depends(get_db),
 ):
     _require_voice_origin(request)
-    if provider not in {"google", "deepgram", "elevenlabs", "google_tts", "cartesia"}:
+    if provider not in {"google", "deepgram", "elevenlabs", "google_tts", "cartesia", "local"}:
         raise HTTPException(404, "Fournisseur vocal non pris en charge.")
     operation_id = str(uuid.uuid4())
     task = asyncio.current_task()
@@ -983,7 +1034,7 @@ async def test_voice_provider(
     if not recovery_manager.register(
         operation_id,
         task,
-        OperationCategory.EXTERNAL,
+        OperationCategory.VOICE if provider == "local" else OperationCategory.EXTERNAL,
     ):
         raise HTTPException(409, "Le test vocal n’a pas été admis.")
     try:
@@ -1252,7 +1303,7 @@ async def voice_tts_stream(
             and settings.google_cloud_project
             and google_voice
         )
-    else:
+    elif payload.provider == "cartesia":
         cartesia_voice = (
             settings.cartesia_voice_id_fr_fr
             if payload.language == "fr-FR"
@@ -1263,6 +1314,11 @@ async def voice_tts_stream(
             and settings.cartesia_api_key
             and settings.cartesia_tts_model
             and cartesia_voice
+        )
+    else:
+        configured = (
+            settings.local_tts_enabled
+            and LocalPiperTTSProvider(settings).configuration_status().status == "connected"
         )
     if not configured:
         log_event(

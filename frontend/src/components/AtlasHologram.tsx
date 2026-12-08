@@ -5,7 +5,9 @@ import { FrameQualityController, type GraphicsQuality } from '../modules/shieldN
 
 export type AtlasVisualState =
   | 'idle' | 'listening' | 'transcribing' | 'reasoning'
-  | 'searching' | 'executing' | 'synthesizing' | 'speaking' | 'error' | 'emergency'
+  | 'searching' | 'executing' | 'synthesizing' | 'speaking'
+  | 'interrupted' | 'error' | 'emergency'
+  | 'standby' | 'privacy' | 'muted' | 'recording' | 'paused'
 
 type Props = {
   state: AtlasVisualState
@@ -24,8 +26,14 @@ const palettes: Record<AtlasVisualState, [string, string]> = {
   executing: ['#f0b75b', '#9f6840'],
   synthesizing: ['#71d8ed', '#4b78b7'],
   speaking: ['#58d5ea', '#4872dc'],
+  interrupted: ['#f0b75b', '#a65368'],
   error: ['#d87582', '#723842'],
   emergency: ['#f04f62', '#742832'],
+  standby: ['#e0af54', '#765a2c'],
+  privacy: ['#ae92db', '#514273'],
+  muted: ['#869399', '#3e4a4e'],
+  recording: ['#ec727c', '#7b323c'],
+  paused: ['#e0af54', '#765a2c'],
 }
 
 export default function AtlasHologram({
@@ -163,7 +171,7 @@ export default function AtlasHologram({
     let elapsed = 0
     let lastFrame = performance.now()
     let frameId = 0
-    const baseTurnSpeed = state === 'executing' ? 0.7 : state === 'searching' ? 0.42 : 0.16
+    const baseTurnSpeed = state === 'executing' ? 0.7 : state === 'searching' ? 0.42 : state === 'interrupted' ? 0.85 : 0.16
     let turnSpeed = baseTurnSpeed
     let turnSpeedTarget = baseTurnSpeed
     let nextTurnChangeAt = randomRange(3, 7)
@@ -223,7 +231,7 @@ export default function AtlasHologram({
       }
 
       if (!reducedMotion && t >= nextPulseChangeAt) {
-        const pulseRange = state === 'listening' || state === 'speaking'
+        const pulseRange = state === 'listening' || state === 'speaking' || state === 'interrupted'
           ? 0.055
           : state === 'emergency' ? 0.04 : 0.025
         pulseTarget = 1 + randomRange(-pulseRange, pulseRange)

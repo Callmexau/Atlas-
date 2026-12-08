@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import json
+import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -721,6 +722,148 @@ class CartesiaTTSProvider:
         )
 
 
+class LocalPiperTTSProvider:
+    def __init__(self, settings: Settings | None = None) -> None:
+        self._settings = settings
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings if self._settings is not None else get_settings()
+
+    def _paths(self, settings: Settings) -> tuple[Path, dict[str, Path]] | None:
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if not local_app_data:
+            return None
+        audio_root = Path(local_app_data) / "Atlas" / "Audio"
+        executable = Path(settings.atlas_piper_executable_path) if settings.atlas_piper_executable_path else (
+            audio_root / "piper-1.9.0" / "Scripts" / "piper.exe"
+        )
+        models = {
+            "fr-FR": Path(settings.atlas_piper_model_fr_path)
+            if settings.atlas_piper_model_fr_path
+            else audio_root / "models" / "piper" / "fr_FR-upmc-medium.onnx",
+            "en-GB": Path(settings.atlas_piper_model_en_path)
+            if settings.atlas_piper_model_en_path
+            else audio_root
+            / "models"
+            / "piper"
+            / "en_GB-northern_english_male-medium.onnx",
+        }
+        return executable, models
+
+    def configuration_status(self, settings: Settings | None = None) -> VoiceProviderTest:
+        active_settings = settings or self.settings
+        if not active_settings.local_tts_enabled:
+            return VoiceProviderTest("local", "disabled", "Piper local est désactivé.")
+        paths = self._paths(active_settings)
+        if paths is None:
+            return VoiceProviderTest(
+                "local",
+                "configuration_required",
+                "Le dossier AppData local de Piper est introuvable.",
+            )
+        executable, models = paths
+        if not executable.is_file() or any(
+            not model.is_file() or not model.with_suffix(model.suffix + ".json").is_file()
+            for model in models.values()
+        ):
+            return VoiceProviderTest(
+                "local",
+                "configuration_required",
+                "L’exécutable Piper ou un modèle fr-FR/en-GB manque sur cet appareil.",
+            )
+        return VoiceProviderTest(
+            "local",
+            "connected",
+            "Piper et ses modèles locaux sont présents; testez la synthèse pour confirmer le moteur.",
+        )
+
+    async def test_connection(self) -> VoiceProviderTest:
+        status = self.configuration_status()
+        if status.status != "connected":
+            return status
+        try:
+            for language in ("fr-FR", "en-GB"):
+                result = await self.open_synthesis_stream(
+                    "Test local ATLAS.",
+                    language,
+                    1.0,
+                )
+                if result.data is None or not result.data.startswith(b"RIFF"):
+                    return VoiceProviderTest(
+                        "local",
+                        "error",
+                        f"La synthèse Piper {language} n’a pas produit un WAV valide.",
+                    )
+            return VoiceProviderTest(
+                "local",
+                "connected",
+                "Synthèse fr-FR et en-GB testée avec Piper en local; aucune sortie haut-parleur n’a été vérifiée.",
+            )
+        except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+            return VoiceProviderTest(
+                "local",
+                "error",
+                f"Test Piper local échoué ({type(exc).__name__}).",
+            )
+
+    async def open_synthesis_stream(
+        self,
+        text: str,
+        language: Literal["fr-FR", "en-GB"],
+        speed: float,
+    ) -> VoiceAudioStream:
+        settings = self.settings
+        if not settings.local_tts_enabled:
+            raise RuntimeError("Piper local est désactivé dans la configuration.")
+        paths = self._paths(settings)
+        if paths is None:
+            raise RuntimeError("Le dossier AppData local de Piper est introuvable.")
+        executable, models = paths
+        model = models[language]
+        config = model.with_suffix(model.suffix + ".json")
+        if not executable.is_file() or not model.is_file() or not config.is_file():
+            raise RuntimeError(f"Piper local ou le modèle {language} n’est pas installé.")
+        if not text.strip():
+            raise RuntimeError("Le texte à synthétiser est vide.")
+
+        speaker_id = (
+            settings.atlas_piper_speaker_fr
+            if language == "fr-FR"
+            else settings.atlas_piper_speaker_en
+        )
+        process = await asyncio.create_subprocess_exec(
+            str(executable),
+            "--model",
+            str(model),
+            "--speaker",
+            str(speaker_id),
+            "--output_file",
+            "-",
+            "--length-scale",
+            str(1.0 / speed),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            output, _ = await asyncio.wait_for(
+                process.communicate((text.strip() + "\n").encode("utf-8")),
+                timeout=60,
+            )
+        except asyncio.TimeoutError as exc:
+            process.kill()
+            await process.communicate()
+            raise RuntimeError("Le délai de synthèse Piper a été dépassé.") from exc
+        if process.returncode:
+            raise RuntimeError("Piper local n’a pas pu synthétiser le texte.")
+        if len(output) > VoiceAudioStream.MAX_AUDIO_BYTES:
+            raise RuntimeError("La sortie Piper dépasse la limite audio de 8 Mio.")
+        if len(output) < 44 or output[:4] != b"RIFF" or output[8:12] != b"WAVE":
+            raise RuntimeError("Piper local n’a pas renvoyé un fichier WAV valide.")
+        return VoiceAudioStream(media_type="audio/wav", data=output)
+
+
 class VoiceProviderRouter:
     def __init__(
         self,
@@ -735,6 +878,7 @@ class VoiceProviderRouter:
             "elevenlabs": ElevenLabsProvider(),
             "google": GoogleCloudTTSProvider(),
             "cartesia": CartesiaTTSProvider(),
+            "local": LocalPiperTTSProvider(),
         }
 
     async def test_provider(self, provider: str) -> VoiceProviderTest:
@@ -747,6 +891,8 @@ class VoiceProviderRouter:
         elif provider == "google_tts":
             engine = self.tts_providers.get("google")
         elif provider == "cartesia":
+            engine = self.tts_providers.get(provider)
+        elif provider == "local":
             engine = self.tts_providers.get(provider)
         else:
             engine = None
@@ -778,6 +924,8 @@ class VoiceProviderRouter:
                 settings,
                 transport=getattr(engine, "_transport", None),
             )
+        elif settings is not None and isinstance(engine, LocalPiperTTSProvider):
+            engine = LocalPiperTTSProvider(settings)
         result = await engine.open_synthesis_stream(text, language, speed)
         if isinstance(result, VoiceAudioStream):
             if not result.media_type.startswith("audio/"):

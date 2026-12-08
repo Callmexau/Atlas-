@@ -1,0 +1,9 @@
+{
+  "name": "atlas-local-audio-engines",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Optional local Whisper.cpp runtime for ATLAS",
+  "dependencies": {
+    "whisper.cpp": "1.0.3"
+  }
+}

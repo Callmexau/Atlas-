@@ -13,7 +13,7 @@ Le nouveau point d’entrée central est `backend/app/modules/core_v2.py`, expos
 | Domaine | Composant | Responsabilité |
 |---|---|---|
 | Coordination | CORE V2 | Registre, tâches, appareils, statut, recherche mémoire unifiée |
-| Identité | `identity.py` | Identité, personnalité et profil créateur |
+| Identité | `identity.py` | Identité et profil créateur; personnalité structurée et versionnée |
 | Intelligence | `ai_router.py` | Routage fournisseur, modèle, timeout et fallback |
 | Conseil | `council.py` | Analyse consultative multi-rôles sans outils |
 | Mémoire | G.R.I.O.T. + mémoire unifiée | Stock, provenance, contradiction, domaines V2 |
@@ -56,6 +56,20 @@ La connexion propriétaire crée désormais un enregistrement SQLite haché de l
 Un redémarrage peut retrouver une session persistante non révoquée. Logout et révocation globale révoquent les lignes persistantes. La révocation d’un appareil révoque ses sessions persistantes.
 
 Cette fondation ne déclare pas encore un CORE distant ou une synchronisation multiappareil complète.
+
+## Personnalité et voix (tranche V2.2)
+
+La personnalité 2.0.0 est définie par `PERSONALITY_SPEC` dans `identity.py` et rendue
+dans le prompt central pour CORE, Conseil et Strategy. Le format versionné améliore la
+maintenance; il ne garantit pas la qualité subjective des réponses. Les scénarios réels
+et l’évaluation multi-fournisseurs ne sont pas exécutés.
+
+La session vocale continue est déclenchée par l’utilisateur dans l’interface. Les
+adaptateurs STT/TTS existants sont conservés; aucun fournisseur vocal distant n’est
+configuré dans l’environnement vérifié. L’interruption TTS par commande UI existe,
+mais l’interruption à la voix, le wake word local, le test matériel et le service vocal
+centralisé ne sont pas disponibles. Voir `ATLAS_VOICE_ARCHITECTURE.md` et
+`ATLAS_VOICE_IMPLEMENTATION_STATUS.md` pour les limites détaillées.
 
 ## Sécurité
 
