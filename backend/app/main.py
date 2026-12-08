@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -33,6 +34,7 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from .auth import (
+    AuthSession,
     InvalidCredentials,
     LoginThrottled,
     SessionManager,
@@ -57,6 +59,8 @@ from .models import (
     StrategyAnalysis,
     UserNotification,
     WeatherAlert,
+    AtlasDevice,
+    AtlasDeviceSession,
 )
 from .schemas import (
     ChatRequest,
@@ -97,7 +101,10 @@ from .modules.game_progress import (
 from .modules.game_quality import assess_game_quality
 from .modules.council import CouncilError, intelligence_council
 from .modules.identity import (
+    creator_profile_memory_response,
     creator_profile_response,
+    is_creator_profile_policy_question,
+    is_creator_profile_query,
     identity_payload,
     identity_system_prompt,
 )
@@ -113,6 +120,7 @@ from .modules.scheduler import run_reminder_scheduler
 from .modules.tools import ToolAuthorizationError, tool_registry
 from .modules.weather import WeatherServiceError, weather_service
 from .modules.recovery import recovery_manager
+from .modules.guardian import guardian, idempotency_registry
 from .modules.voice import voice_provider_router
 from .modules.perception import (
     MAX_IMAGE_BYTES,
@@ -131,6 +139,7 @@ from .modules.griot import (
     serialize_evaluation,
     update_memory,
 )
+from .modules.core_v2 import router as core_v2_router
 
 AUTH_SESSION_COOKIE = "atlas_session"
 AUTH_ALLOWED_ORIGINS = {"http://127.0.0.1:5173"}
@@ -165,6 +174,81 @@ def _require_allowed_origin(request: Request, required: bool = True) -> None:
         raise HTTPException(403, "Origine non autorisée.")
 
 
+def _session_hash(session_id: str) -> str:
+    return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+
+
+def _persist_owner_session(
+    db: Session,
+    session_id: str,
+    request: Request,
+) -> None:
+    device_id = request.headers.get("x-atlas-device-id", "").strip() or "browser-default"
+    if len(device_id) > 36:
+        device_id = device_id[:36]
+    device = db.get(AtlasDevice, device_id)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if device is None:
+        device = AtlasDevice(
+            id=device_id,
+            name=request.headers.get("user-agent", "Navigateur")[:120],
+            device_type="browser",
+            status="active",
+            last_seen_at=now,
+        )
+        db.add(device)
+        db.flush()
+    else:
+        device.last_seen_at = now
+        device.status = "active"
+    db.add(
+        AtlasDeviceSession(
+            device_id=device_id,
+            session_hash=_session_hash(session_id),
+            actor="owner",
+            expires_at=now + timedelta(seconds=auth_manager.session_ttl),
+            revoked=False,
+            last_seen_at=now,
+        )
+    )
+    db.commit()
+
+
+def _persistent_session_is_revoked(db: Session, session_id: str | None) -> bool:
+    if not session_id:
+        return False
+    row = db.execute(
+        select(AtlasDeviceSession).where(
+            AtlasDeviceSession.session_hash == _session_hash(session_id)
+        )
+    ).scalar_one_or_none()
+    return bool(row and row.revoked)
+
+
+def _get_persistent_owner_session(
+    db: Session,
+    session_id: str | None,
+) -> AuthSession | None:
+    if not session_id:
+        return None
+    row = db.execute(
+        select(AtlasDeviceSession).where(
+            AtlasDeviceSession.session_hash == _session_hash(session_id),
+            AtlasDeviceSession.revoked.is_(False),
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if row.expires_at <= now:
+        row.revoked = True
+        db.commit()
+        return None
+    row.last_seen_at = now
+    db.commit()
+    return AuthSession(role=row.actor, expires_at=time.monotonic() + auth_manager.session_ttl)
+
+
 def require_admin_access(request: Request) -> None:
     if getattr(request.state, "auth_role", None) != "owner":
         raise HTTPException(403, "Accès administrateur requis.")
@@ -190,6 +274,7 @@ async def app_lifespan(_app: FastAPI):
 
 app = FastAPI(title="A.T.L.A.S.", version="1.0.0", lifespan=app_lifespan)
 app.include_router(desktop_router)
+app.include_router(core_v2_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:5173"],
@@ -309,6 +394,20 @@ async def enforce_api_authentication(request: Request, call_next):
         session = auth_manager.get_session(
             request.cookies.get(AUTH_SESSION_COOKIE)
         )
+        if session is not None:
+            with SessionLocal() as db:
+                if _persistent_session_is_revoked(
+                    db,
+                    request.cookies.get(AUTH_SESSION_COOKIE),
+                ):
+                    auth_manager.revoke(request.cookies.get(AUTH_SESSION_COOKIE))
+                    session = None
+        if session is None:
+            with SessionLocal() as db:
+                session = _get_persistent_owner_session(
+                    db,
+                    request.cookies.get(AUTH_SESSION_COOKIE),
+                )
         if session is None:
             return JSONResponse(
                 status_code=401,
@@ -319,6 +418,39 @@ async def enforce_api_authentication(request: Request, call_next):
     if request.url.path != "/api/health":
         response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.middleware("http")
+async def enforce_mutation_idempotency(request: Request, call_next):
+    if (
+        request.url.path.startswith("/api")
+        and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+    ):
+        idempotency_key = request.headers.get("x-atlas-idempotency-key")
+        if idempotency_key:
+            if len(idempotency_key) > 128:
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "Clé d’idempotence trop longue."},
+                )
+            body = await request.body()
+            if not idempotency_registry.check(
+                idempotency_key,
+                f"{request.method}:{request.url.path}:{body.decode('utf-8', 'ignore')}",
+            ):
+                guardian.observe_event(
+                    "duplicate_action",
+                    getattr(request.state, "auth_role", "anonymous"),
+                    "Opération mutative dupliquée refusée par la clé d’idempotence.",
+                )
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": "Cette clé d’idempotence a déjà été utilisée.",
+                        "code": "duplicate_action",
+                    },
+                )
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -423,6 +555,7 @@ def log_event(db: Session, level: str, category: str, description: str) -> None:
 
 
 def _log_sentinel_decision(decision) -> None:
+    guardian.observe_decision(decision)
     db = SessionLocal()
     try:
         outcome = "autorisé" if decision.allowed else "refusé"
@@ -468,9 +601,15 @@ def health():
 
 
 @app.get("/api/auth/session")
-def auth_session(request: Request):
+def auth_session(request: Request, db: Session = Depends(get_db)):
     _require_loopback(request)
-    session = auth_manager.get_session(request.cookies.get(AUTH_SESSION_COOKIE))
+    session_id = request.cookies.get(AUTH_SESSION_COOKIE)
+    session = auth_manager.get_session(session_id)
+    if session is not None and _persistent_session_is_revoked(db, session_id):
+        auth_manager.revoke(session_id)
+        session = None
+    if session is None:
+        session = _get_persistent_owner_session(db, session_id)
     return {
         "configured": auth_manager.configured,
         "authenticated": session is not None,
@@ -502,6 +641,7 @@ def auth_login(
     except InvalidCredentials as exc:
         log_event(db, "warning", "security", "Échec de connexion, résultat=refusé.")
         raise HTTPException(401, str(exc)) from exc
+    _persist_owner_session(db, session_id, request)
     response.set_cookie(
         AUTH_SESSION_COOKIE,
         session_id,
@@ -520,6 +660,15 @@ def auth_login(
 def auth_logout(request: Request, response: Response, db: Session = Depends(get_db)):
     session_id = request.cookies.get(AUTH_SESSION_COOKIE)
     auth_manager.revoke(session_id)
+    if session_id:
+        row = db.execute(
+            select(AtlasDeviceSession).where(
+                AtlasDeviceSession.session_hash == _session_hash(session_id)
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            row.revoked = True
+            db.commit()
     response.delete_cookie(
         AUTH_SESSION_COOKIE,
         httponly=True,
@@ -539,6 +688,12 @@ def revoke_auth_sessions(
     db: Session = Depends(get_db),
 ):
     revoked_count = auth_manager.revoke_all()
+    persistent_count = 0
+    for row in db.execute(select(AtlasDeviceSession).where(AtlasDeviceSession.revoked.is_(False))).scalars().all():
+        row.revoked = True
+        persistent_count += 1
+    db.commit()
+    revoked_count = max(revoked_count, persistent_count)
     response.delete_cookie(
         AUTH_SESSION_COOKIE,
         httponly=True,
@@ -1210,6 +1365,12 @@ async def voice_tts_stream(
     )
 
 
+@app.get("/api/guardian/status")
+def guardian_status(request: Request):
+    require_admin_access(request)
+    return guardian.status()
+
+
 @app.post("/api/sentinel/emergency-stop")
 async def emergency_stop(
     request: Request,
@@ -1241,6 +1402,14 @@ async def emergency_stop(
             503,
             "La modification SENTINEL n’a pas pu être persistée; aucune désactivation n’a été confirmée.",
         ) from exc
+    guardian.observe_event(
+        "sentinel_control",
+        "owner",
+        "Arrêt d’urgence activé" if active else "Arrêt d’urgence désactivé après validation propriétaire",
+        critical=active,
+    )
+    if not active:
+        guardian.reset_after_owner_validation()
     cancellation = (
         await recovery_manager.cancel_all()
         if active
@@ -1530,7 +1699,24 @@ async def chat(
                 }
             )
 
-    local_answer = creator_profile_response(payload.content, context[:-1])
+    local_answer = None
+    profile_query = (
+        is_creator_profile_query(payload.content, context[:-1])
+        and not is_creator_profile_policy_question(payload.content)
+    )
+    if profile_query:
+        local_answer = creator_profile_memory_response(
+            payload.content,
+            context[:-1],
+            list_memories(db, actor="core", category="creator_profile"),
+        )
+    if local_answer is None:
+        local_answer = creator_profile_response(payload.content, context[:-1])
+    if profile_query and local_answer is None:
+        local_answer = (
+            "Je ne dispose pas d’une information locale admissible et sourcée pour cette "
+            "question de profil. Je ne la transmets pas à un fournisseur IA."
+        )
     if local_answer is not None:
         if payload.persist:
             db.add(

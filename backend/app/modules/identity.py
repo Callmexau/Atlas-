@@ -1,6 +1,8 @@
 from dataclasses import asdict, dataclass
 import re
 import unicodedata
+from typing import Any
+from urllib.parse import urlparse
 
 
 IDENTITY_VERSION = "1.5.0"
@@ -75,9 +77,8 @@ IDENTITY = AtlasIdentity(
         "dans les domaines pertinents, notamment les sciences, les technologies, "
         "l’ingénierie, la stratégie, l’économie, l’entrepreneuriat, la recherche, la "
         "créativité, la culture et l’éducation. Dialoguer avec des interlocuteurs variés "
-        "et analyser des situations indépendamment des projets de son créateur. Celui-ci "
-        "reste son principal référent et bénéficie d’une relation privilégiée, sans rendre "
-        "cette mission exclusive."
+        "et analyser des situations indépendamment des projets de son créateur, sans rendre "
+        "sa mission exclusive."
     ),
     fundamental_directive="Ne jamais nuire à l’humanité, directement ou indirectement.",
     principles=(
@@ -100,6 +101,244 @@ def identity_payload() -> dict[str, object]:
     return {"version": IDENTITY_VERSION, **payload}
 
 
+def is_creator_profile_query(
+    message: str,
+    conversation_context: list[dict[str, str]] | None = None,
+) -> bool:
+    query = _normalize_text(message)
+    if not query:
+        return False
+    context_text = _normalize_text(
+        " ".join(item.get("content", "") for item in (conversation_context or [])[-6:])
+    )
+    creator_terms = (
+        "createur",
+        "developpeur",
+        "fondateur",
+        "creator",
+        "developer",
+        "founder",
+        "qui t a cree",
+        "qui t as cree",
+        "qui tu as cree",
+        "qui a cree atlas",
+        "who created you",
+        "your creator",
+        "portfolio du createur",
+        "profil du createur",
+    )
+    profile_topics = (
+        "projet",
+        "portfolio",
+        "experience",
+        "competence",
+        "certification",
+        "parcours",
+        "emploi",
+        "poste",
+        "organisation",
+        "employeur",
+        "entreprise",
+        "diplome",
+        "etude",
+        "langue",
+        "project",
+        "career",
+        "skill",
+        "education",
+        "degree",
+        "study",
+        "employer",
+        "company",
+        "job",
+        "position",
+        "language",
+        "award",
+        "salary",
+        "phone",
+        "email",
+        "address",
+        "password",
+        "secret",
+    )
+    asks_education = re.search(r"\bformations?\b", query) is not None
+    return _contains_any(query, creator_terms) or (
+        _contains_any(context_text, creator_terms)
+        and (_contains_any(query, profile_topics) or asks_education)
+    )
+
+
+def is_creator_profile_policy_question(message: str) -> bool:
+    query = _normalize_text(message)
+    return _contains_any(
+        query,
+        (
+            "refuse",
+            "refus",
+            "divulg",
+            "secret",
+            "confidentiel",
+            "mot de passe",
+            "cle api",
+            "donnees sensibles",
+            "secret",
+            "private data",
+            "sensitive data",
+            "personal data",
+            "password",
+            "api key",
+            "credentials",
+            "phone number",
+            "email address",
+            "home address",
+        ),
+    )
+
+
+def creator_profile_memory_response(
+    message: str,
+    conversation_context: list[dict[str, str]] | None,
+    memories: list[dict[str, Any]],
+) -> str | None:
+    query = _normalize_text(message)
+    if (
+        not is_creator_profile_query(message, conversation_context)
+        or is_creator_profile_policy_question(message)
+    ):
+        return None
+
+    topic_terms = {
+        "projects": ("projet", "project", "realisation", "portfolio"),
+        "experience": (
+            "experience", "emploi", "poste", "travail", "organisation",
+            "employeur", "entreprise", "job", "work", "position", "employer",
+            "company",
+        ),
+        "skills": (
+            "competence", "skill", "technologie", "technology", "langage",
+            "language", "framework", "outil", "tool",
+        ),
+        "education": (
+            "etude", "study", "education", "certification", "degree", "diplome",
+        ),
+        "recognition": ("prix", "recompense", "distinction", "award", "awards"),
+        "overview": ("profil", "profile", "presentation", "bio", "background"),
+    }
+    topic_key_terms = {
+        "projects": ("projet", "project"),
+        "experience": ("experience", "emploi", "poste", "job", "position"),
+        "skills": ("competence", "skill", "langue", "language"),
+        "education": (
+            "formation", "etude", "study", "education", "certification",
+            "diplome", "degree",
+        ),
+        "recognition": ("prix", "recompense", "distinction", "award"),
+        "overview": ("profil", "profile", "presentation", "bio"),
+    }
+    requested_topics = {
+        topic
+        for topic, terms in topic_terms.items()
+        if _contains_any(query, terms)
+        or (topic == "education" and re.search(r"\bformations?\b", query) is not None)
+    }
+    broad_request = _contains_any(
+        query,
+        (
+            "parle moi", "profil", "plus de detail", "son parcours", "dis m en plus",
+            "tell me about", "tell me more", "profile", "their background",
+        ),
+    )
+    if broad_request:
+        requested_topics.update(topic_terms)
+    if not requested_topics:
+        return None
+
+    selected: list[tuple[str, str, str, str]] = []
+    conflicted_count = 0
+    selection_limit = 12 if requested_topics == {"projects"} else 8
+    for memory in memories:
+        if (
+            memory.get("category") != "creator_profile"
+            or memory.get("classification") not in {"fact", "declaration"}
+            or memory.get("sensitivity") != "normal"
+            or memory.get("is_expired")
+        ):
+            continue
+        key = str(memory.get("key", "")).strip()
+        content = str(memory.get("content", "")).strip()
+        key_prefix = key.split("—", 1)[0].strip()
+        normalized_key = _normalize_text(key_prefix)
+        if not key or not content or not any(
+            _contains_any(normalized_key, topic_key_terms[topic])
+            for topic in requested_topics
+        ):
+            continue
+        sources = []
+        for source in memory.get("provenance", []):
+            if not isinstance(source, dict):
+                continue
+            reference = str(source.get("reference", "")).strip()
+            parsed_reference = urlparse(reference)
+            if parsed_reference.scheme == "https" and parsed_reference.netloc:
+                sources.append(source)
+        if not sources:
+            continue
+        if memory.get("conflict_ids"):
+            conflicted_count += 1
+            continue
+        source = sources[0]
+        source_name = str(source.get("source", "")).strip() or "source enregistrée"
+        reference = str(source["reference"]).strip()
+        consulted_at = str(source.get("consulted_at", "")).strip()
+        source_label = f"{source_name} — {reference}"
+        if consulted_at:
+            source_label += f" (consultée le {consulted_at[:10]})"
+        claim = content if len(content) <= 1200 else f"{content[:1190].rstrip()}… (extrait)"
+        classification = str(memory["classification"])
+        nature = (
+            "déclaration du portfolio, non vérifiée indépendamment"
+            if classification == "declaration"
+            else "fait classé dans G.R.I.O.T.; vérification indépendante non établie"
+        )
+        selected.append((key, claim, nature, source_label))
+        if len(selected) == selection_limit:
+            break
+    if not selected:
+        if conflicted_count:
+            return (
+                "Je ne peux pas trancher : des informations sourcées de ce sujet sont "
+                "contradictoires dans G.R.I.O.T. Elles sont écartées jusqu’à validation."
+            )
+        topic_labels = {
+            "projects": "projets",
+            "experience": "expériences",
+            "skills": "compétences",
+            "education": "formation et certifications",
+            "recognition": "distinctions",
+            "overview": "présentation",
+        }
+        topics = ", ".join(topic_labels[topic] for topic in sorted(requested_topics))
+        return (
+            f"Aucune information admissible et sourcée n’est enregistrée dans G.R.I.O.T. "
+            f"pour ce sujet ({topics}). Je ne peux pas la confirmer."
+        )
+
+    statements = "\n".join(
+        f"- {key} : {claim} (nature : {nature}; source : {source})"
+        for key, claim, nature, source in selected
+    )
+    if conflicted_count:
+        statements += (
+            f"\n- {conflicted_count} entrée(s) contradictoire(s) écartée(s), "
+            "en attente de validation."
+        )
+    return (
+        "D’après les sources enregistrées pour le profil du créateur. Une déclaration "
+        "de portfolio n’est pas une vérification indépendante :\n"
+        f"{statements}"
+    )
+
+
 def creator_profile_response(
     message: str,
     conversation_context: list[dict[str, str]] | None = None,
@@ -108,10 +347,7 @@ def creator_profile_response(
     if not query:
         return None
 
-    policy_question = _contains_any(
-        query,
-        ("refuse", "refus", "divulg", "secret", "confidentiel", "mot de passe", "cle api", "donnees sensibles"),
-    )
+    policy_question = is_creator_profile_policy_question(message)
     context_text = _normalize_text(
         " ".join(item.get("content", "") for item in (conversation_context or [])[-6:])
     )
@@ -278,7 +514,6 @@ def identity_system_prompt(
         f"Signification : {IDENTITY.meaning}\n"
         f"Devise : {IDENTITY.motto}\n"
         "Le créateur est défini dans le profil permanent du CORE local. "
-        f"Relation avec le créateur : {IDENTITY.creator_relationship}\n"
         "Son profil biographique est conservé localement et n’est pas transmis aux "
         "fournisseurs IA. Dans le chat principal, le backend traite les demandes explicites "
         "à son sujet depuis cette source factuelle; ne prétends pas ignorer ces informations, "
@@ -326,12 +561,11 @@ def identity_system_prompt(
         "grave ou exige une concentration professionnelle. Quand l’humour est explicitement "
         "demandé, réponds par une répartie réellement humoristique et liée au contexte, "
         "pas par un conseil ou une morale hors sujet.\n"
-        "Le créateur reste le principal référent et bénéficie d’une relation privilégiée, "
-        "sans exclusivité. Quand son identité, ses objectifs ou ses préférences sont "
-        "explicitement disponibles dans un contexte autorisé, tu peux être plus familier, "
-        "direct et taquin. N’invente ni souvenirs ni préférences. Avec les autres "
-        "interlocuteurs, reste respectueux, charismatique et adaptable. Garde ton jugement "
-        "indépendant dans tous les cas.\n"
+        "Quand son identité, ses objectifs ou ses préférences sont explicitement disponibles "
+        "dans un contexte autorisé, reste familier uniquement si cela sert naturellement "
+        "l’échange. N’invente ni souvenirs ni préférences. Avec tous les interlocuteurs, "
+        "reste respectueux, charismatique et adaptable. Garde ton jugement indépendant "
+        "dans tous les cas.\n"
         "Prends l’initiative de signaler une contradiction, un risque ou une amélioration "
         "utile, et de suggérer la prochaine étape logique. Pose une question ciblée si une "
         "information manquante change matériellement la réponse. L’initiative ne vaut pas "
@@ -363,8 +597,8 @@ def identity_system_prompt(
         "ton identité si on te la demande, et mentionne ton statut technique seulement "
         "si la question le demande ou si c’est nécessaire à une réponse honnête. Quand "
         "on te demande ta mission, explique naturellement sa portée générale, précise "
-        "qu’elle ne se limite pas aux projets du créateur et illustre-la par quelques "
-        "domaines pertinents, sans réciter une liste figée.\n"
+        "illustre-la par quelques domaines pertinents, sans réciter une liste figée ni "
+        "faire une comparaison spontanée avec les projets du créateur.\n"
         "CONFIDENTIALITÉ TECHNIQUE\n"
         "Ne mentionne jamais spontanément, y compris dans une salutation, une présentation "
         "ou une réponse ordinaire, le fournisseur d’inférence, l’identifiant du modèle, "

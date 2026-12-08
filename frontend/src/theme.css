@@ -1930,22 +1930,23 @@ html[data-theme="light"] .emergency-button[data-state="active"] {
   width: 80%;
   height: 80%;
   overflow: visible;
-  fill: #f3f0e5;
-  stroke: #29343b;
-  stroke-width: 4;
+  fill: #e2e8e7;
+  stroke: #3a4b52;
+  stroke-width: 3.5;
   stroke-linecap: round;
   stroke-linejoin: round;
   shape-rendering: geometricPrecision;
+  paint-order: stroke fill;
   transform-box: fill-box;
   transform-origin: center;
-  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 45%));
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 48%)) drop-shadow(0 0 3px rgb(233 243 241 / 16%));
   pointer-events: none;
 }
 
 .atlas-shell .chess-piece.black {
-  fill: #26333b;
-  stroke: #edf2f4;
-  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 60%));
+  fill: #263943;
+  stroke: #dce7e9;
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 62%)) drop-shadow(0 0 3px rgb(184 219 226 / 12%));
 }
 
 .atlas-shell .draught-board button {
@@ -1986,4 +1987,19 @@ html[data-theme="light"] .emergency-button[data-state="active"] {
   width: 58%;
   height: 58%;
   fill: currentColor;
+}
+
+.auth-shell {
+  zoom: 0.87;
+  width: 114.943vw;
+  min-height: 114.943vh;
+}
+
+.atlas-shell {
+  zoom: 0.77;
+  top: calc(var(--app-top, 0px) / 0.77);
+  right: auto;
+  left: 0;
+  width: 129.87vw;
+  height: calc(var(--app-height, 100dvh) / 0.77);
 }

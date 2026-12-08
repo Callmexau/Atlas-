@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   ArrowDown,
@@ -149,6 +149,7 @@ function ChessPiece({
   type: 'k' | 'q' | 'r' | 'b' | 'n' | 'p'
   color: 'w' | 'b'
 }) {
+  const gradientId = `chess-piece-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   const base = <path d="M21 88h58v6H21zM28 79h44l5 9H23z" />
   let shape: ReactNode
   switch (type) {
@@ -178,7 +179,24 @@ function ChessPiece({
       focusable="false"
       data-game-piece
     >
-      {shape}
+      <defs>
+        <linearGradient id={gradientId} x1="24" y1="12" x2="76" y2="92" gradientUnits="userSpaceOnUse">
+          {color === 'w' ? (
+            <>
+              <stop offset="0" stopColor="#fffef7" />
+              <stop offset=".48" stopColor="#e2e8e7" />
+              <stop offset="1" stopColor="#aebdc1" />
+            </>
+          ) : (
+            <>
+              <stop offset="0" stopColor="#627985" />
+              <stop offset=".48" stopColor="#263943" />
+              <stop offset="1" stopColor="#10181e" />
+            </>
+          )}
+        </linearGradient>
+      </defs>
+      <g fill={`url(#${gradientId})`}>{shape}</g>
     </svg>
   )
 }
@@ -273,8 +291,8 @@ function conversationErrorMessage(error: unknown): string {
 }
 
 type MemoryItem = { id: number; key: string; value: string }
-type MemoryCategory = 'working' | 'long_term' | 'procedural' | 'episodic' | 'knowledge'
-type MemoryClassification = 'fact' | 'hypothesis' | 'opinion' | 'unknown'
+type MemoryCategory = 'working' | 'long_term' | 'procedural' | 'episodic' | 'knowledge' | 'creator_profile'
+type MemoryClassification = 'fact' | 'declaration' | 'hypothesis' | 'opinion' | 'unknown'
 type GriotMemory = {
   id: string
   category: MemoryCategory
@@ -450,6 +468,7 @@ function App() {
   const [griotSource, setGriotSource] = useState('Utilisateur')
   const [griotReference, setGriotReference] = useState('')
   const [griotConfidence, setGriotConfidence] = useState('')
+  const [griotExpiresAt, setGriotExpiresAt] = useState('')
   const [editingGriotId, setEditingGriotId] = useState<string | null>(null)
   const [backendError, setBackendError] = useState('')
   const [recoveryNotice, setRecoveryNotice] = useState('')
@@ -458,6 +477,9 @@ function App() {
   const [voiceError, setVoiceError] = useState('')
   const [voiceMode, setVoiceMode] = useState(
     () => localStorage.getItem('atlas.voice.autoSpeak') === 'true',
+  )
+  const [continuousConversation, setContinuousConversationState] = useState(
+    () => localStorage.getItem('atlas.voice.continuous') === 'true',
   )
   const [voiceEnabled, setVoiceEnabled] = useState(
     () => localStorage.getItem('atlas.voice.enabled') !== 'false',
@@ -548,6 +570,7 @@ function App() {
   const [gameDraft, setGameDraft] = useState('')
   const [gameCommentaryUnavailable, setGameCommentaryUnavailable] = useState(false)
   const messagesContainerRef = useRef<HTMLDivElement>(null)
+  const chatFormRef = useRef<HTMLFormElement>(null)
   const chatSubmissionLockRef = useRef(false)
   const gameChatSubmissionLockRef = useRef(false)
   const gameMoveLockRef = useRef(false)
@@ -562,6 +585,18 @@ function App() {
   const microphoneStreamRef = useRef<MediaStream | null>(null)
   const ttsAbortRef = useRef<AbortController | null>(null)
   const voiceDraftRef = useRef(false)
+  const continuousConversationRef = useRef(continuousConversation)
+  continuousConversationRef.current = continuousConversation
+  const voiceSilenceTimerRef = useRef<number | null>(null)
+  const voiceSubmissionSessionRef = useRef<number | null>(null)
+  const voiceEndedSessionRef = useRef<number | null>(null)
+  const voiceTranscriptReadyRef = useRef(false)
+  const continuousResumePendingRef = useRef(false)
+  const voiceActivityContextRef = useRef<AudioContext | null>(null)
+  const voiceActivitySourceRef = useRef<MediaStreamAudioSourceNode | null>(null)
+  const voiceActivityAnalyserRef = useRef<AnalyserNode | null>(null)
+  const voiceActivityFrameRef = useRef<number | null>(null)
+  const voiceActivityMonitorActiveRef = useRef(false)
   const activeOperationsRef = useRef(new Map<string, ActiveOperation>())
   const voiceSessionRef = useRef(0)
   const speechSessionRef = useRef(0)
@@ -656,7 +691,11 @@ function App() {
         )]
         : []
     })
-    await Promise.all(animations.map((animation) => animation.finished))
+    try {
+      await Promise.all(animations.map((animation) => animation.finished))
+    } finally {
+      animations.forEach((animation) => animation.cancel())
+    }
   }
 
   async function request(path: string, options?: RequestInit) {
@@ -973,6 +1012,15 @@ function App() {
   async function resetVoiceModule(restart = false) {
     voiceSessionRef.current += 1
     speechSessionRef.current += 1
+    stopVoiceActivityMonitor()
+    continuousConversationRef.current = false
+    setContinuousConversationState(false)
+    localStorage.setItem('atlas.voice.continuous', 'false')
+    continuousResumePendingRef.current = false
+    clearVoiceTurnTimer()
+    voiceSubmissionSessionRef.current = null
+    voiceEndedSessionRef.current = null
+    voiceTranscriptReadyRef.current = false
     googleRecognitionRef.current?.abort()
     googleRecognitionRef.current = null
     ttsAbortRef.current?.abort()
@@ -1048,7 +1096,8 @@ function App() {
       return true
     }
     if (['arrête la voix', 'arrete la voix', 'coupe la voix'].includes(command)) {
-      stopSpeaking()
+      stopSpeaking(false)
+      stopListening()
       setRecoveryNotice('Lecture vocale arrêtée sur commande.')
       await recordRecoveryEvent('voice_reset', 'ATLAS VOICE', 'success', 'Lecture vocale interrompue par commande vocale.')
       return true
@@ -1089,6 +1138,7 @@ function App() {
       : content
     if (pendingPermission && !permissionApproved) setPendingPermission(null)
     chatSubmissionLockRef.current = true
+    if (continuousConversationRef.current) stopListening(true)
     let id = conversationId
     let operation: ActiveOperation | null = null
     try {
@@ -1338,6 +1388,10 @@ function App() {
       }
     } finally {
       chatSubmissionLockRef.current = false
+      if (continuousResumePendingRef.current && continuousConversationRef.current) {
+        continuousResumePendingRef.current = false
+        window.setTimeout(() => resumeContinuousListening(), 0)
+      }
       if (operation) {
         window.clearTimeout(operation.timeoutId)
         if (activeOperationsRef.current.has(operation.id)) {
@@ -1411,6 +1465,7 @@ function App() {
       content: griotContent.trim(),
       classification: griotClassification,
       confidence: griotConfidence === '' ? null : Number(griotConfidence),
+      expires_at: griotExpiresAt ? new Date(griotExpiresAt).toISOString() : null,
       provenance: [{
         source: griotSource.trim(),
         ...(griotReference.trim() ? { reference: griotReference.trim() } : {}),
@@ -1431,6 +1486,7 @@ function App() {
     setGriotSource('Utilisateur')
     setGriotReference('')
     setGriotConfidence('')
+    setGriotExpiresAt('')
     setGriotClassification('unknown')
     setEditingGriotId(null)
     await refreshAll()
@@ -1445,6 +1501,9 @@ function App() {
     setGriotSource(item.provenance[0]?.source || 'Utilisateur')
     setGriotReference(item.provenance[0]?.reference || '')
     setGriotConfidence(item.confidence === null ? '' : String(item.confidence))
+    setGriotExpiresAt(item.expires_at
+      ? new Date(new Date(item.expires_at).getTime() - new Date(item.expires_at).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+      : '')
   }
 
   async function deleteGriotMemory(id: string) {
@@ -1467,7 +1526,146 @@ function App() {
     }
   }
 
-  function stopListening() {
+  function clearVoiceTurnTimer() {
+    if (voiceSilenceTimerRef.current !== null) {
+      window.clearTimeout(voiceSilenceTimerRef.current)
+      voiceSilenceTimerRef.current = null
+    }
+  }
+
+  function stopVoiceActivityMonitor() {
+    voiceActivityMonitorActiveRef.current = false
+    if (voiceActivityFrameRef.current !== null) {
+      window.cancelAnimationFrame(voiceActivityFrameRef.current)
+      voiceActivityFrameRef.current = null
+    }
+    voiceActivitySourceRef.current?.disconnect()
+    voiceActivitySourceRef.current = null
+    voiceActivityAnalyserRef.current?.disconnect()
+    voiceActivityAnalyserRef.current = null
+    const context = voiceActivityContextRef.current
+    voiceActivityContextRef.current = null
+    if (context && context.state !== 'closed') void context.close()
+  }
+
+  function startVoiceActivityMonitor(stream: MediaStream, session: number) {
+    stopVoiceActivityMonitor()
+    let context: AudioContext | null = null
+    try {
+      context = new AudioContext()
+      voiceActivityContextRef.current = context
+      const source = context.createMediaStreamSource(stream)
+      const analyser = context.createAnalyser()
+      analyser.fftSize = 512
+      source.connect(analyser)
+      voiceActivitySourceRef.current = source
+      voiceActivityAnalyserRef.current = analyser
+      voiceActivityMonitorActiveRef.current = true
+      const samples = new Float32Array(analyser.fftSize)
+      let heardSpeech = false
+      let lastSpeechAt = 0
+      const monitor = () => {
+        if (
+          !voiceActivityMonitorActiveRef.current
+          || session !== voiceSessionRef.current
+          || !continuousConversationRef.current
+          || !googleRecognitionRef.current
+        ) {
+          stopVoiceActivityMonitor()
+          return
+        }
+        analyser.getFloatTimeDomainData(samples)
+        const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length)
+        const now = performance.now()
+        if (rms >= 0.02) {
+          heardSpeech = true
+          lastSpeechAt = now
+        } else if (heardSpeech && now - lastSpeechAt >= 1200) {
+          voiceSubmissionSessionRef.current = session
+          stopVoiceActivityMonitor()
+          googleRecognitionRef.current?.stop()
+          return
+        }
+        voiceActivityFrameRef.current = window.requestAnimationFrame(monitor)
+      }
+      void context.resume().then(() => {
+        if (voiceActivityMonitorActiveRef.current) monitor()
+      }).catch((error: unknown) => {
+        if (session !== voiceSessionRef.current) return
+        stopVoiceActivityMonitor()
+        voiceSubmissionSessionRef.current = null
+        const detail = `Détection de silence indisponible: ${(error as Error).message}`
+        setVoiceError(detail)
+        setVoiceStatus('erreur')
+        googleRecognitionRef.current?.abort()
+        void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'failed', detail)
+      })
+    } catch (error) {
+      stopVoiceActivityMonitor()
+      const detail = `Détection de silence indisponible: ${(error as Error).message}`
+      setVoiceError(detail)
+      setVoiceStatus('erreur')
+      googleRecognitionRef.current?.abort()
+      void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'failed', detail)
+    }
+  }
+
+  function submitVoiceTurn(session: number) {
+    if (
+      !continuousConversationRef.current
+      || voiceSubmissionSessionRef.current !== session
+      || !voiceTranscriptReadyRef.current
+    ) return
+    clearVoiceTurnTimer()
+    voiceSubmissionSessionRef.current = null
+    voiceEndedSessionRef.current = null
+    voiceTranscriptReadyRef.current = false
+    window.setTimeout(() => {
+      if (
+        !continuousConversationRef.current
+        || session !== voiceSessionRef.current
+        || !voiceDraftRef.current
+        || chatSubmissionLockRef.current
+      ) return
+      chatFormRef.current?.requestSubmit()
+    }, 0)
+  }
+
+  function resumeContinuousListening() {
+    if (
+      !continuousConversationRef.current
+      || !voiceEnabled
+      || (page !== 'Accueil' && page !== 'Conversations')
+    ) return
+    if (chatSubmissionLockRef.current) {
+      continuousResumePendingRef.current = true
+      return
+    }
+    continuousResumePendingRef.current = false
+    window.setTimeout(() => {
+      if (
+        !continuousConversationRef.current
+        || !voiceEnabled
+        || (page !== 'Accueil' && page !== 'Conversations')
+        || recognitionRef.current
+        || googleRecognitionRef.current
+      ) return
+      void startListening()
+    }, 200)
+  }
+
+  function stopListening(preserveContinuous = false) {
+    stopVoiceActivityMonitor()
+    if (!preserveContinuous && continuousConversationRef.current) {
+      continuousConversationRef.current = false
+      setContinuousConversationState(false)
+      localStorage.setItem('atlas.voice.continuous', 'false')
+    }
+    continuousResumePendingRef.current = false
+    clearVoiceTurnTimer()
+    voiceSubmissionSessionRef.current = null
+    voiceEndedSessionRef.current = null
+    voiceTranscriptReadyRef.current = false
     if (googleRecognitionRef.current) {
       googleRecognitionRef.current.stop()
       setVoiceStatus('transcription')
@@ -1482,8 +1680,12 @@ function App() {
   }
 
   async function startListening() {
+    if (recognitionRef.current || googleRecognitionRef.current) return
     const session = ++voiceSessionRef.current
-    if (voiceStatus === 'parole' || voiceStatus === 'synthèse') stopSpeaking()
+    voiceEndedSessionRef.current = null
+    voiceSubmissionSessionRef.current = null
+    voiceTranscriptReadyRef.current = false
+    if (voiceStatus === 'parole' || voiceStatus === 'synthèse') stopSpeaking(false)
     if (sttProvider === 'local') {
       setVoiceError('Service vocal non configuré: moteur STT local non installé.')
       setVoiceStatus('erreur')
@@ -1523,13 +1725,29 @@ function App() {
             setTranscript(result.transcript)
             setInput(result.transcript)
             voiceDraftRef.current = true
+            voiceTranscriptReadyRef.current = true
             setVoiceStatus(result.final ? 'écoute' : 'transcription')
+            clearVoiceTurnTimer()
+            if (result.final && continuousConversationRef.current) {
+              voiceSilenceTimerRef.current = window.setTimeout(() => {
+                voiceSilenceTimerRef.current = null
+                if (
+                  session !== voiceSessionRef.current
+                  || !continuousConversationRef.current
+                ) return
+                voiceSubmissionSessionRef.current = session
+                googleRecognitionRef.current?.stop()
+              }, 1200)
+            }
           },
           () => {
             if (session === voiceSessionRef.current) setVoiceStatus('écoute')
           },
           (detail) => {
             if (session !== voiceSessionRef.current) return
+            stopVoiceActivityMonitor()
+            clearVoiceTurnTimer()
+            voiceSubmissionSessionRef.current = null
             setVoiceError(detail)
             setVoiceStatus('erreur')
             void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'failed', detail)
@@ -1537,12 +1755,18 @@ function App() {
           },
           () => {
             if (session !== voiceSessionRef.current) return
+            stopVoiceActivityMonitor()
+            clearVoiceTurnTimer()
             googleRecognitionRef.current = null
             microphoneStreamRef.current = null
             setVoiceStatus((current) => current === 'erreur' ? 'erreur' : 'inactif')
+            if (voiceSubmissionSessionRef.current === session) submitVoiceTurn(session)
           },
           sttProvider,
         )
+        if (sttProvider === 'deepgram' && continuousConversationRef.current) {
+          startVoiceActivityMonitor(stream, session)
+        }
       } catch (error) {
         if (session !== voiceSessionRef.current) return
         const detail = `Capture microphone impossible: ${(error as Error).message}`
@@ -1599,14 +1823,30 @@ function App() {
         setTranscript(finalText || interim)
         setVoiceStatus(interim ? 'transcription' : 'écoute')
         if (finalText) {
+          if (continuousConversationRef.current) {
+            voiceSubmissionSessionRef.current = session
+            voiceTranscriptReadyRef.current = false
+            recognition.stop()
+          }
           void runVoiceRecoveryCommand(finalText).then((handled) => {
             if (session !== voiceSessionRef.current) return
             if (!handled) {
               setInput((current) => current ? `${current} ${finalText}`.trim() : finalText)
               voiceDraftRef.current = true
+              voiceTranscriptReadyRef.current = true
+              if (
+                continuousConversationRef.current
+                && voiceEndedSessionRef.current === session
+              ) submitVoiceTurn(session)
+            } else {
+              voiceSubmissionSessionRef.current = null
+              voiceTranscriptReadyRef.current = false
+              if (continuousConversationRef.current) resumeContinuousListening()
             }
             setVoiceStatus('inactif')
           }).catch((error) => {
+            voiceSubmissionSessionRef.current = null
+            voiceTranscriptReadyRef.current = false
             const detail = `Commande vocale RECOVERY échouée: ${(error as Error).message}`
             setVoiceError(detail)
             setVoiceStatus('erreur')
@@ -1616,6 +1856,8 @@ function App() {
       }
       recognition.onerror = (event) => {
         if (session !== voiceSessionRef.current) return
+        voiceSubmissionSessionRef.current = null
+        voiceTranscriptReadyRef.current = false
         const descriptions: Record<string, string> = {
           'not-allowed': 'Permission du microphone refusée.',
           'no-speech': 'Aucune parole détectée.',
@@ -1631,6 +1873,8 @@ function App() {
         if (session === voiceSessionRef.current) {
           microphoneStreamRef.current = null
           recognitionRef.current = null
+          voiceEndedSessionRef.current = session
+          if (voiceSubmissionSessionRef.current === session) submitVoiceTurn(session)
           setVoiceStatus((current) => current === 'erreur' ? 'erreur' : 'inactif')
         }
       }
@@ -1647,12 +1891,13 @@ function App() {
     }
   }
 
-  function stopSpeaking() {
+  function stopSpeaking(resumeListening = true) {
     speechSessionRef.current += 1
     ttsAbortRef.current?.abort()
     ttsAbortRef.current = null
     window.speechSynthesis?.cancel()
     setVoiceStatus((current) => current === 'écoute' || current === 'transcription' ? current : 'inactif')
+    if (resumeListening) resumeContinuousListening()
   }
 
   function speakText(text: string) {
@@ -1686,7 +1931,10 @@ function App() {
       void playElevenLabsStream(text, voiceLanguage, rate, volume, controller.signal, () => {
         if (session === speechSessionRef.current) setVoiceStatus('parole')
       }, ttsProvider).then(() => {
-        if (session === speechSessionRef.current) setVoiceStatus('inactif')
+        if (session === speechSessionRef.current) {
+          setVoiceStatus('inactif')
+          resumeContinuousListening()
+        }
       }).catch((error) => {
         if (controller.signal.aborted) return
         if (session !== speechSessionRef.current) return
@@ -1727,7 +1975,10 @@ function App() {
       if (session === speechSessionRef.current) setVoiceStatus('parole')
     }
     utterance.onend = () => {
-      if (session === speechSessionRef.current) setVoiceStatus('inactif')
+      if (session === speechSessionRef.current) {
+        setVoiceStatus('inactif')
+        resumeContinuousListening()
+      }
     }
     utterance.onerror = (event) => {
       if (session !== speechSessionRef.current) return
@@ -1755,12 +2006,19 @@ function App() {
   }
 
   function changeSttProvider(value: 'browser' | 'google' | 'deepgram' | 'local') {
+    if (
+      value !== sttProvider
+      && (continuousConversationRef.current
+        || voiceStatus === 'écoute'
+        || voiceStatus === 'transcription'
+        || voiceStatus === 'connexion')
+    ) stopListening()
     setSttProvider(value)
     localStorage.setItem('atlas.voice.sttProvider', value)
   }
 
   function changeTtsProvider(value: 'browser' | 'elevenlabs' | 'google' | 'cartesia' | 'local') {
-    stopSpeaking()
+    stopSpeaking(false)
     setTtsProvider(value)
     localStorage.setItem('atlas.voice.ttsProvider', value)
   }
@@ -1771,8 +2029,24 @@ function App() {
   }
 
   function changeAutoSpeak(enabled: boolean) {
+    if (!enabled && continuousConversationRef.current) changeContinuousConversation(false)
     setVoiceMode(enabled)
     localStorage.setItem('atlas.voice.autoSpeak', String(enabled))
+  }
+
+  function changeContinuousConversation(enabled: boolean) {
+    if (!enabled) {
+      stopListening()
+      return
+    }
+    continuousConversationRef.current = true
+    setContinuousConversationState(true)
+    localStorage.setItem('atlas.voice.continuous', 'true')
+    changeAutoSpeak(true)
+    if (page !== 'Accueil' && page !== 'Conversations') setPage('Accueil')
+    if (voiceStatus !== 'parole' && voiceStatus !== 'synthèse') {
+      void startListening()
+    }
   }
 
   function changeVoiceVolume(value: number) {
@@ -1807,7 +2081,7 @@ function App() {
     if (!enabled) {
       changeAutoSpeak(false)
       stopListening()
-      stopSpeaking()
+      stopSpeaking(false)
     }
   }
 
@@ -1846,6 +2120,27 @@ function App() {
     if (page === 'Stratégie') loadStrategyHistory().catch(() => undefined)
     if (page === 'Jeux') loadSavedGames().catch(() => undefined)
   }, [page])
+
+  useEffect(() => {
+    if (page === 'Accueil' || page === 'Conversations') return
+    if (continuousConversationRef.current || recognitionRef.current || googleRecognitionRef.current) {
+      stopListening()
+    }
+  }, [page])
+
+  useEffect(() => {
+    const stopBackgroundVoice = () => {
+      if (
+        document.visibilityState === 'hidden'
+        && (continuousConversationRef.current || recognitionRef.current || googleRecognitionRef.current)
+      ) {
+        stopListening()
+        stopSpeaking(false)
+      }
+    }
+    document.addEventListener('visibilitychange', stopBackgroundVoice)
+    return () => document.removeEventListener('visibilitychange', stopBackgroundVoice)
+  }, [])
 
   useEffect(
     () => subscribeToEnvironment(`${API}/api/health`, setEnvironment),
@@ -2782,6 +3077,18 @@ function App() {
             <span className={`state-dot ${loading || voiceStatus === 'parole' || voiceStatus === 'synthèse' ? 'processing' : ''}`} />
             {voiceStatus === 'écoute' ? 'ÉCOUTE' : voiceStatus === 'transcription' ? 'TRANSCRIPTION' : voiceStatus === 'synthèse' ? 'SYNTHÈSE' : voiceStatus === 'connexion' ? 'CONNEXION VOCALE' : voiceStatus === 'parole' ? 'PAROLE' : voiceStatus === 'réflexion' || loading ? 'TRAITEMENT' : voiceStatus === 'erreur' ? 'ERREUR VOCALE' : status?.emergency_stop ? 'ARRÊT D’URGENCE' : 'INACTIF'}
           </div>
+          {(voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion') && (
+            <button
+              type="button"
+              className="voice-listening-stop"
+              aria-label="Arrêter l’écoute vocale"
+              title="Arrêter immédiatement l’écoute vocale"
+              onClick={() => stopListening()}
+            >
+              <Mic size={16} aria-hidden="true" />
+              <span>MIC</span>
+            </button>
+          )}
           <button
             className={`emergency-button ${status?.emergency_stop ? 'is-active' : ''}`}
             data-state={status ? status.emergency_stop ? 'active' : 'normal' : 'checking'}
@@ -2867,7 +3174,7 @@ function App() {
               {messages.length > 0 && !isAtLatestMessage && (
                 <IconButton className="jump-to-latest" label="Revenir aux derniers messages" icon={<ArrowDown />} onClick={jumpToLatestMessage} />
               )}
-              <form className="composer" onSubmit={sendMessage}>
+              <form ref={chatFormRef} className="composer" onSubmit={sendMessage}>
                 <IconButton className="new-chat-button" label="Nouvelle conversation" icon={<SquarePen />} onClick={createConversation} />
                 <input
                   ref={imageInputRef}
@@ -2911,7 +3218,7 @@ function App() {
                   placeholder={selectedImage ? 'Posez une question sur l’image...' : 'Saisir une commande...'}
                   rows={1}
                 />
-                <IconButton type="button" className="microphone-button" disabled={!voiceEnabled} label={loading ? 'Annuler l’interaction' : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} icon={loading || voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare /> : <Mic />} onClick={loading ? () => { void cancelInteraction() } : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? stopListening : startListening} />
+                <IconButton type="button" className="microphone-button" disabled={!voiceEnabled} label={loading ? 'Annuler l’interaction' : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} icon={loading || voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare /> : <Mic />} onClick={loading ? () => { void cancelInteraction() } : voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? () => stopListening() : startListening} />
                 <IconButton className="send-button" type="submit" label="Envoyer" icon={<Send />} disabled={(!input.trim() && !selectedImage) || loading} />
               </form>
               {selectedImage && (
@@ -2947,7 +3254,7 @@ function App() {
             </label>
             <section className="griot-section">
               <h2>Mémoires G.R.I.O.T.</h2>
-              <p className="memory-notice">Enregistrement explicite uniquement. Le stockage des informations marquées sensibles est bloqué car aucun chiffrement au repos n’est configuré.</p>
+              <p className="memory-notice">Enregistrement explicite uniquement. Pour le CORE, préfixez la clé par Projet, Expérience, Compétence, Formation ou Certification. Le profil créateur n’est réutilisé localement qu’avec une source HTTPS, sans expiration ni contradiction; les déclarations de portfolio restent distinctes des faits confirmés. Le stockage des informations sensibles est bloqué car aucun chiffrement au repos n’est configuré.</p>
               <form className="griot-form" onSubmit={saveGriotMemory}>
                 <input value={griotKey} onChange={(event) => setGriotKey(event.target.value)} placeholder="Sujet ou clé" required />
                 <select value={griotCategory} onChange={(event) => setGriotCategory(event.target.value as MemoryCategory)} aria-label="Catégorie mémoire">
@@ -2956,19 +3263,22 @@ function App() {
                   <option value="procedural">Procédurale</option>
                   <option value="episodic">Épisodique</option>
                   <option value="knowledge">Connaissances</option>
+                  <option value="creator_profile">Profil créateur</option>
                 </select>
                 <select value={griotClassification} onChange={(event) => setGriotClassification(event.target.value as MemoryClassification)} aria-label="Nature de l’information">
                   <option value="unknown">Non vérifiée</option>
                   <option value="fact">Fait</option>
+                  <option value="declaration">Déclaration (source non vérifiée)</option>
                   <option value="hypothesis">Hypothèse</option>
                   <option value="opinion">Opinion</option>
                 </select>
                 <input value={griotSource} onChange={(event) => setGriotSource(event.target.value)} placeholder="Provenance" required />
                 <input value={griotReference} onChange={(event) => setGriotReference(event.target.value)} placeholder="Lien de référence (facultatif)" />
                 <input type="number" min="0" max="1" step="0.05" value={griotConfidence} onChange={(event) => setGriotConfidence(event.target.value)} placeholder="Confiance 0–1" aria-label="Niveau de confiance (0 à 1)" />
+                <input type="datetime-local" value={griotExpiresAt} onChange={(event) => setGriotExpiresAt(event.target.value)} aria-label="Date de révision du fait" />
                 <textarea value={griotContent} onChange={(event) => setGriotContent(event.target.value)} placeholder="Information à mémoriser" required />
                 <button>{editingGriotId ? 'ENREGISTRER LA CORRECTION' : 'ENREGISTRER'}</button>
-                {editingGriotId && <button type="button" className="griot-cancel" onClick={() => { setEditingGriotId(null); setGriotKey(''); setGriotContent('') }}>ANNULER</button>}
+                {editingGriotId && <button type="button" className="griot-cancel" onClick={() => { setEditingGriotId(null); setGriotKey(''); setGriotContent(''); setGriotExpiresAt('') }}>ANNULER</button>}
               </form>
               <div className="memory-grid griot-memory-grid">
                 {griotMemories.map((item) => (
@@ -2991,7 +3301,9 @@ function App() {
                         Source: {source.reference ? <a href={source.reference} target="_blank" rel="noreferrer">{source.source}</a> : source.source}
                       </small>
                     ))}
-                    {item.is_expired && <strong className="griot-warning">Information expirée — à vérifier.</strong>}
+                    {item.is_expired
+                      ? <strong className="griot-warning">Information expirée — à vérifier.</strong>
+                      : item.expires_at && <small>Révision prévue: {new Date(item.expires_at).toLocaleString()}</small>}
                     {item.conflict_ids.length > 0 && <strong className="griot-warning">Contradiction possible avec {item.conflict_ids.length} autre(s) mémoire(s).</strong>}
                   </article>
                 ))}
@@ -3062,51 +3374,6 @@ function App() {
               })}
             </div>
             <p className="game-onboarding">Choisissez un jeu et lancez la partie. A.T.L.A.S. commence au niveau débutant et ajuste progressivement son jeu.</p>
-            <details className="game-preferences">
-              <summary>Options et progression de {gameLabels[gameTab]}</summary>
-              <div className="game-preference-mode">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={activeGameProfile?.animations ?? true}
-                    onChange={(event) => void updateGamePreference(gameTab, { animations: event.target.checked })}
-                  />
-                  Animations
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={activeGameProfile?.commentary ?? true}
-                    onChange={(event) => void updateGamePreference(gameTab, { commentary: event.target.checked })}
-                  />
-                  Commentaires contextuels
-                </label>
-                <button type="button" onClick={() => void resetGameProgress(gameTab)}>Réinitialiser la progression</button>
-              </div>
-              <div className="game-statistics">
-                <span><strong>{activeGameProfile?.level_name || 'Débutant'}</strong>Niveau A.T.L.A.S.</span>
-                <span><strong>{activeGameProfile?.rating ?? 800}</strong>Indice estimé</span>
-                <span><strong>{activeGameProfile?.wins ?? 0} / {activeGameProfile?.draws ?? 0} / {activeGameProfile?.losses ?? 0}</strong>Victoires / nulles / défaites</span>
-                <span><strong>{Math.round((activeGameProfile?.avg_decision_quality ?? 0.5) * 100)} %</strong>Qualité des décisions</span>
-                <span><strong>{activeGameProfile?.tactical_errors ?? 0}</strong>Erreurs tactiques repérées</span>
-                <span><strong>{activeGameProfile?.missed_opportunities ?? 0}</strong>Occasions manquées</span>
-              </div>
-              <p>Progression indépendante pour chaque jeu. Le moteur valide les coups et les résultats; les commentaires n’influencent jamais les règles.</p>
-            </details>
-            <details className="saved-games">
-              <summary>Historique des parties</summary>
-              {savedGames.length === 0
-                ? <p>Aucune partie enregistrée.</p>
-                : savedGames.map((game) => (
-                  <button key={game.id} onClick={() => { void resumeSavedGame(game.id) }}>
-                    {(game.game_type === 'draughts_10x10' ? gameLabels.draughts
-                      : game.game_type === 'connect4' ? gameLabels.connect4
-                      : game.game_type === 'tic_tac_toe' ? gameLabels.tic_tac_toe
-                      : gameLabels.chess)}
-                    {' · '}{gameResultLabel(game.result)} · Niveau {game.difficulty} · {new Date(game.created_at).toLocaleDateString()}
-                  </button>
-                ))}
-            </details>
             <div className={`game-stage ${activeGameProfile?.animations === false ? 'no-animations' : ''}`}>
               {activeGameFinished && (
                 <section className={`game-result-card ${gameOutcome === 'white_win' ? 'victory' : gameOutcome === 'draw' ? 'draw' : 'defeat'}`} aria-live="polite">
@@ -3248,12 +3515,24 @@ function App() {
                           key={`${rowIndex}-${column}`}
                           data-cell={`${rowIndex},${column}`}
                           type="button"
-                          aria-label={`Case ${rowIndex + 1}, ${column + 1}${piece ? ', occupée' : ''}`}
+                          aria-label={`Case ${rowIndex + 1}, ${column + 1}${piece ? `, occupée, ${piece === 1 ? 'X' : 'O'}` : ''}`}
                           disabled={!ticTacToeGameId || ticTacToeFinished || !legal}
                           className={`${piece === 1 ? 'player-mark' : piece === -1 ? 'atlas-mark' : ''} ${ticTacToeLastMove?.row === rowIndex && ticTacToeLastMove.column === column ? 'last-move' : ''}`}
                           onClick={() => void playTicTacToeCell(rowIndex, column)}
                         >
-                          {piece !== 0 && <span data-game-piece>{piece === 1 ? 'X' : 'O'}</span>}
+                          {piece !== 0 && (
+                            <span className="tic-mark" data-game-piece aria-hidden="true">
+                              {piece === 1 ? (
+                                <svg viewBox="0 0 100 100" focusable="false">
+                                  <path d="M27 27 73 73M73 27 27 73" />
+                                </svg>
+                              ) : (
+                                <svg viewBox="0 0 100 100" focusable="false">
+                                  <circle cx="50" cy="50" r="29" />
+                                </svg>
+                              )}
+                            </span>
+                          )}
                         </button>
                       )
                     }))}
@@ -3288,6 +3567,51 @@ function App() {
                 </form>
               </section>
             </div>
+            <details className="game-preferences">
+              <summary>Options et progression de {gameLabels[gameTab]}</summary>
+              <div className="game-preference-mode">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={activeGameProfile?.animations ?? true}
+                    onChange={(event) => void updateGamePreference(gameTab, { animations: event.target.checked })}
+                  />
+                  Animations
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={activeGameProfile?.commentary ?? true}
+                    onChange={(event) => void updateGamePreference(gameTab, { commentary: event.target.checked })}
+                  />
+                  Commentaires contextuels
+                </label>
+                <button type="button" onClick={() => void resetGameProgress(gameTab)}>Réinitialiser la progression</button>
+              </div>
+              <div className="game-statistics">
+                <span><strong>{activeGameProfile?.level_name || 'Débutant'}</strong>Niveau A.T.L.A.S.</span>
+                <span><strong>{activeGameProfile?.rating ?? 800}</strong>Indice estimé</span>
+                <span><strong>{activeGameProfile?.wins ?? 0} / {activeGameProfile?.draws ?? 0} / {activeGameProfile?.losses ?? 0}</strong>Victoires / nulles / défaites</span>
+                <span><strong>{Math.round((activeGameProfile?.avg_decision_quality ?? 0.5) * 100)} %</strong>Qualité des décisions</span>
+                <span><strong>{activeGameProfile?.tactical_errors ?? 0}</strong>Erreurs tactiques repérées</span>
+                <span><strong>{activeGameProfile?.missed_opportunities ?? 0}</strong>Occasions manquées</span>
+              </div>
+              <p>Progression indépendante pour chaque jeu. Le moteur valide les coups et les résultats; les commentaires n’influencent jamais les règles.</p>
+            </details>
+            <details className="saved-games">
+              <summary>Historique des parties</summary>
+              {savedGames.length === 0
+                ? <p>Aucune partie enregistrée.</p>
+                : savedGames.map((game) => (
+                  <button key={game.id} onClick={() => { void resumeSavedGame(game.id) }}>
+                    {(game.game_type === 'draughts_10x10' ? gameLabels.draughts
+                      : game.game_type === 'connect4' ? gameLabels.connect4
+                      : game.game_type === 'tic_tac_toe' ? gameLabels.tic_tac_toe
+                      : gameLabels.chess)}
+                    {' · '}{gameResultLabel(game.result)} · Niveau {game.difficulty} · {new Date(game.created_at).toLocaleDateString()}
+                  </button>
+                ))}
+            </details>
           </div>
         )}
 
@@ -3377,8 +3701,8 @@ function App() {
                 <strong className={`voice-state ${voiceStatus === 'erreur' ? 'error' : ''}`}>{voiceStatus.toUpperCase()}</strong>
                 <p>{voiceError || 'Le microphone n’est activé qu’à votre demande. Aucun fichier audio n’est conservé.'}</p>
                 <div className="voice-actions">
-                  <IconButton label={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} icon={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare /> : <Mic />} disabled={!voiceEnabled} onClick={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? stopListening : startListening} />
-                  <IconButton label="Couper la voix" icon={<VolumeX />} onClick={stopSpeaking} />
+                  <IconButton label={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? 'Arrêter l’écoute' : 'Activer le microphone'} icon={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? <StopSquare /> : <Mic />} disabled={!voiceEnabled} onClick={voiceStatus === 'écoute' || voiceStatus === 'transcription' || voiceStatus === 'connexion' ? () => stopListening() : startListening} />
+                  <IconButton label="Couper la voix" icon={<VolumeX />} onClick={() => stopSpeaking()} />
                   <IconButton label="Répéter la dernière réponse" icon={<AudioLines />} onClick={repeatLastResponse} />
                 </div>
               </article>
@@ -3400,6 +3724,7 @@ function App() {
                 <h2>Synthèse vocale</h2>
                 <p><strong>TTS sélectionné:</strong> {ttsProvider === 'elevenlabs' ? 'ElevenLabs' : ttsProvider === 'google' ? 'Google Cloud Text-to-Speech' : ttsProvider === 'cartesia' ? 'Cartesia' : ttsProvider === 'local' ? 'Moteur local indisponible' : 'Voix navigateur'}</p>
                 <label><input type="checkbox" checked={voiceMode} disabled={!voiceEnabled} onChange={(event) => changeAutoSpeak(event.target.checked)} /> Lire automatiquement les réponses</label>
+                <label><input type="checkbox" checked={continuousConversation} disabled={!voiceEnabled} onChange={(event) => changeContinuousConversation(event.target.checked)} /> Conversation vocale continue (envoi après une pause, puis réécoute)</label>
                 <label>Voix
                   <select value={voiceURI} onChange={(event) => setVoiceURI(event.target.value)}>
                     <option value="">Voix automatique</option>
@@ -3565,9 +3890,10 @@ function App() {
                 <h2>Activation et confidentialité</h2>
                 <label><input type="checkbox" checked={voiceEnabled} onChange={(event) => toggleVoiceEnabled(event.target.checked)} /> Activer F.R.I.D.A.Y. VOICE</label>
                 <label><input type="checkbox" checked={voiceMode} disabled={!voiceEnabled} onChange={(event) => changeAutoSpeak(event.target.checked)} /> Lire automatiquement les réponses</label>
+                <label><input type="checkbox" checked={continuousConversation} disabled={!voiceEnabled} onChange={(event) => changeContinuousConversation(event.target.checked)} /> Conversation vocale continue (envoi après une pause, puis réécoute)</label>
                 <label><input type="checkbox" checked={transcriptRetention} onChange={(event) => changeTranscriptRetention(event.target.checked)} /> Conserver les transcriptions vocales dans la conversation</label>
                 <label><input type="checkbox" checked={autoVoiceFallback} disabled /> Basculement automatique vers un moteur local (non disponible)</label>
-                <p>Aucun fichier audio n’est conservé. Si la conservation est décochée, les tours vocaux ne sont pas ajoutés à l’historique persistant.</p>
+                <p>Le micro démarre après votre activation, envoie la phrase à la fin de la parole et se réactive après la réponse. L’écoute s’arrête si vous quittez le chat ou masquez l’application. Aucun fichier audio n’est conservé; les transcriptions ne sont persistées que si leur conservation est activée.</p>
               </article>
               <article>
                 <h2>Mode et langue</h2>

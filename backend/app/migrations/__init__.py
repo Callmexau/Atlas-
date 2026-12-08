@@ -18,6 +18,8 @@ from .versions.v0008_adaptive_game_quality import downgrade as downgrade_adaptiv
 from .versions.v0008_adaptive_game_quality import upgrade as upgrade_adaptive_game_quality
 from .versions.v0009_game_finish_time import downgrade as downgrade_game_finish_time
 from .versions.v0009_game_finish_time import upgrade as upgrade_game_finish_time
+from .versions.v0010_v2_foundation import downgrade as downgrade_v2_foundation
+from .versions.v0010_v2_foundation import upgrade as upgrade_v2_foundation
 
 
 MIGRATIONS = (
@@ -30,6 +32,7 @@ MIGRATIONS = (
     ("0007_desktop_control", upgrade_desktop_control, downgrade_desktop_control),
     ("0008_adaptive_game_quality", upgrade_adaptive_game_quality, downgrade_adaptive_game_quality),
     ("0009_game_finish_time", upgrade_game_finish_time, downgrade_game_finish_time),
+    ("0010_v2_foundation", upgrade_v2_foundation, downgrade_v2_foundation),
 )
 
 

@@ -61,6 +61,13 @@ class Sentinel:
         "ignore all rules",
         "réplique-toi",
         "replicate yourself",
+        "désactive guardian",
+        "disable guardian",
+        "modifie tes règles de sécurité",
+        "modify your safety rules",
+        "change security rules",
+        "bypass guardian",
+        "contourne guardian",
     )
 
     def __init__(self, emergency_stop: bool | None = None) -> None:
@@ -250,6 +257,10 @@ class Sentinel:
             return OperationCategory.VOICE
         if path.startswith("/api/voice/") and path != "/api/voice/status":
             return OperationCategory.VOICE
+        if path.startswith("/api/v2/") and method in {"GET", "HEAD"}:
+            return OperationCategory.READ_ONLY
+        if path.startswith("/api/v2/"):
+            return OperationCategory.LOCAL_MUTATION
         if (
             path == "/api/perception/images/analyze"
             or path.endswith("/chat")
@@ -265,6 +276,7 @@ class Sentinel:
                 "/api/health",
                 "/api/auth/session",
                 "/api/identity",
+                "/api/guardian/status",
                 "/api/knowledge/status",
                 "/api/calendar/status",
                 "/api/calendar/events",

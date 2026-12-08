@@ -293,3 +293,96 @@ class DesktopActionLog(Base):
     detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
     actor: Mapped[str] = mapped_column(String(20), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+
+
+class AtlasDevice(Base):
+    __tablename__ = "atlas_devices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), default="Appareil")
+    device_type: Mapped[str] = mapped_column(String(30), default="unknown")
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+
+
+class AtlasDeviceSession(Base):
+    __tablename__ = "atlas_device_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    device_id: Mapped[str] = mapped_column(String(36), ForeignKey("atlas_devices.id", ondelete="CASCADE"), index=True)
+    session_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    actor: Mapped[str] = mapped_column(String(20), default="owner")
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+
+
+class AtlasCapability(Base):
+    __tablename__ = "atlas_capabilities"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    description: Mapped[str] = mapped_column(Text)
+    owner_module: Mapped[str] = mapped_column(String(80), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="not_verified")
+    dependencies: Mapped[str] = mapped_column(Text, default="[]")
+    permissions: Mapped[str] = mapped_column(Text, default="[]")
+    known_limits: Mapped[str] = mapped_column(Text, default="[]")
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_verification_result: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive, onupdate=_utc_now_naive)
+
+
+class AtlasTask(Base):
+    __tablename__ = "atlas_tasks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    operation_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    request: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(30), default="planned", index=True)
+    plan: Mapped[str] = mapped_column(Text, default="[]")
+    result: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    approval_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    approved_by: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    device_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive, onupdate=_utc_now_naive)
+
+
+class AtlasTaskStep(Base):
+    __tablename__ = "atlas_task_steps"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    task_id: Mapped[str] = mapped_column(String(36), ForeignKey("atlas_tasks.id", ondelete="CASCADE"), index=True)
+    step_order: Mapped[int] = mapped_column(Integer)
+    module: Mapped[str] = mapped_column(String(80))
+    capability_id: Mapped[str] = mapped_column(String(80))
+    state: Mapped[str] = mapped_column(String(30), default="pending", index=True)
+    result: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AtlasUnifiedMemory(Base):
+    __tablename__ = "atlas_unified_memories"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    domain: Mapped[str] = mapped_column(String(30), index=True)
+    category: Mapped[str] = mapped_column(String(40), index=True)
+    key: Mapped[str] = mapped_column(String(200), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    classification: Mapped[str] = mapped_column(String(20), default="unknown")
+    provenance: Mapped[str] = mapped_column(Text, default="[]")
+    source_table: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    source_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sensitivity: Mapped[str] = mapped_column(String(20), default="normal")
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now_naive, onupdate=_utc_now_naive)

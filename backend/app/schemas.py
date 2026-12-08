@@ -235,8 +235,17 @@ class MemoryOut(BaseModel):
     created_at: datetime
 
 
-MemoryCategory = Literal["working", "long_term", "procedural", "episodic", "knowledge"]
-MemoryClassification = Literal["fact", "hypothesis", "opinion", "unknown"]
+MemoryCategory = Literal[
+    "working",
+    "long_term",
+    "procedural",
+    "episodic",
+    "knowledge",
+    "creator_profile",
+]
+MemoryClassification = Literal[
+    "fact", "declaration", "hypothesis", "opinion", "unknown"
+]
 
 
 class MemoryProvenance(BaseModel):
