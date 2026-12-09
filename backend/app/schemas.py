@@ -26,13 +26,32 @@ class MessageOut(BaseModel):
     created_at: datetime
 
 
+class ChatContextMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
 class ChatRequest(BaseModel):
     content: str = Field(min_length=1, max_length=12000)
     provider: str | None = None
     persist: bool = True
+    local_only: bool = False
+    ephemeral_context: list[ChatContextMessage] = Field(default_factory=list, max_length=12)
     knowledge_enabled: bool = False
     knowledge_query: str | None = Field(default=None, max_length=12000)
     analysis_query: str | None = Field(default=None, max_length=12000)
+
+    @model_validator(mode="after")
+    def validate_local_context(self):
+        if self.local_only and self.provider not in (None, "local"):
+            raise ValueError("Une requête CORE locale ne peut pas sélectionner un fournisseur distant.")
+        if self.local_only and (
+            self.knowledge_enabled or self.knowledge_query or self.analysis_query
+        ):
+            raise ValueError("Une requête CORE locale ne peut pas demander des services externes.")
+        if sum(len(message.content) for message in self.ephemeral_context) > 16000:
+            raise ValueError("Le contexte vocal temporaire dépasse la limite de 16000 caractères.")
+        return self
 
 
 class TranslationRequest(BaseModel):

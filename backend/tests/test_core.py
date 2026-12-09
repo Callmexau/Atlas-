@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from app.config import Settings
 from app.sentinel import Sentinel
 
@@ -512,6 +514,15 @@ def test_voice_status_does_not_claim_untested_cloud_engines_are_connected(monkey
 
     monkeypatch.setattr(main, "get_settings", lambda: Settings(_env_file=None))
     monkeypatch.setattr(
+        main.LocalWhisperSTTProvider,
+        "configuration_status",
+        lambda self: VoiceProviderTest(
+            "local_stt",
+            "configuration_required",
+            "Whisper local absent.",
+        ),
+    )
+    monkeypatch.setattr(
         main.LocalPiperTTSProvider,
         "configuration_status",
         lambda self: VoiceProviderTest("local", "connected", "Piper prêt."),
@@ -522,7 +533,10 @@ def test_voice_status_does_not_claim_untested_cloud_engines_are_connected(monkey
     assert status["tts"]["elevenlabs"]["state"] == "disabled"
     assert status["tts"]["google"]["state"] == "disabled"
     assert status["tts"]["cartesia"]["state"] == "disabled"
-    assert status["stt"]["local"] == {"configured": False, "state": "unavailable"}
+    assert status["stt"]["local"] == {
+        "configured": False,
+        "state": "configuration_required",
+    }
     assert status["tts"]["local"] == {"configured": True, "state": "not_tested"}
     assert status["stt"]["browser"]["state"] == "browser_dependent"
     assert status["automatic_background_listening"] == "unavailable"
@@ -562,6 +576,24 @@ def test_voice_provider_test_requires_a_voice_request_header():
     assert response.status_code == 403
 
 
+def test_cors_headers_wrap_authentication_failures():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    response = TestClient(
+        app,
+        client=("127.0.0.1", 12345),
+    ).post(
+        "/api/voice/tts/stream",
+        headers={"Origin": "http://127.0.0.1:5173"},
+        json={"text": "Test", "language": "fr-FR", "speed": 1, "provider": "local"},
+    )
+
+    assert response.status_code in {401, 403, 503}
+    assert response.headers["access-control-allow-origin"] == "http://127.0.0.1:5173"
+
+
 def test_tts_stream_reports_unconfigured_service_without_sending_audio(monkeypatch):
     import app.main as main
     from app.config import Settings
@@ -581,7 +613,11 @@ def test_tts_stream_reports_unconfigured_service_without_sending_audio(monkeypat
     assert "non configuré" in response.json()["detail"]
 
 
-def test_tts_stream_defaults_to_local_piper_without_cloud_calls(monkeypatch):
+@pytest.mark.parametrize(
+    ("language", "text"),
+    [("fr-FR", "Bonjour."), ("en-GB", "Hello.")],
+)
+def test_tts_stream_defaults_to_local_piper_without_cloud_calls(monkeypatch, language, text):
     import app.main as main
     from app.config import Settings
     from app.modules.voice import VoiceAudioStream, VoiceProviderTest
@@ -591,9 +627,9 @@ def test_tts_stream_defaults_to_local_piper_without_cloud_calls(monkeypatch):
     audio[0:4] = b"RIFF"
     audio[8:12] = b"WAVE"
 
-    async def open_local_stream(provider, text, language, speed, settings):
+    async def open_local_stream(provider, request_text, request_language, speed, settings):
         assert provider == "local"
-        assert (text, language, speed) == ("Bonjour.", "fr-FR", 1)
+        assert (request_text, request_language, speed) == (text, language, 1)
         return VoiceAudioStream("audio/wav", data=bytes(audio))
 
     monkeypatch.setattr(main, "get_settings", lambda: Settings(_env_file=None))
@@ -614,11 +650,12 @@ def test_tts_stream_defaults_to_local_piper_without_cloud_calls(monkeypatch):
             "Origin": "http://127.0.0.1:5173",
             "X-Atlas-Voice-Request": "1",
         },
-        json={"text": "Bonjour.", "language": "fr-FR", "speed": 1},
+        json={"text": text, "language": language, "speed": 1},
     )
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/wav"
+    assert response.headers["content-disposition"].endswith('.wav"')
     assert response.content == bytes(audio)
 
 

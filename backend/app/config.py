@@ -72,7 +72,9 @@ class Settings(BaseSettings):
     cartesia_voice_id_fr_fr: str = ""
     cartesia_voice_id_en_gb: str = ""
     cartesia_tts_enabled: bool = False
-    local_stt_enabled: bool = False
+    local_stt_enabled: bool = True
+    atlas_local_core_enabled: bool = True
+    atlas_local_core_model: str = "qwen2.5:0.5b-instruct-q4_K_M"
     local_tts_enabled: bool = True
     atlas_piper_executable_path: str = ""
     atlas_piper_model_fr_path: str = ""
@@ -141,6 +143,8 @@ _RUNTIME_SETTINGS_FIELDS = {
     "google_application_credentials",
     "google_stt_enabled",
     "local_stt_enabled",
+    "atlas_local_core_enabled",
+    "atlas_local_core_model",
     "local_tts_enabled",
     "atlas_piper_executable_path",
     "atlas_piper_model_fr_path",

@@ -3,8 +3,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import io
 import json
+import math
 import os
+import struct
+import tempfile
+import wave
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -864,11 +869,238 @@ class LocalPiperTTSProvider:
         return VoiceAudioStream(media_type="audio/wav", data=output)
 
 
+class LocalWhisperSTTProvider:
+    MAX_AUDIO_BYTES = 2 * 1024 * 1024
+    MAX_DURATION_SECONDS = 30
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self._settings = settings
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings if self._settings is not None else get_settings()
+
+    def _paths(self) -> tuple[Path, Path] | None:
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if not local_app_data:
+            return None
+        root = Path(local_app_data) / "Atlas" / "Audio" / "whisper.cpp"
+        return (
+            root / "bin" / "whisper-cli.exe",
+            root / "models" / "ggml-tiny-q5_1.bin",
+        )
+
+    def configuration_status(self) -> VoiceProviderTest:
+        if not self.settings.local_stt_enabled:
+            return VoiceProviderTest("local_stt", "disabled", "Whisper local est désactivé.")
+        paths = self._paths()
+        if paths is None:
+            return VoiceProviderTest(
+                "local_stt",
+                "configuration_required",
+                "Le dossier AppData local de Whisper est introuvable.",
+            )
+        executable, model = paths
+        if not executable.is_file() or not model.is_file():
+            return VoiceProviderTest(
+                "local_stt",
+                "configuration_required",
+                "whisper-cli.exe ou le modèle tiny-q5_1 manque dans le dossier audio local.",
+            )
+        return VoiceProviderTest(
+            "local_stt",
+            "connected",
+            "whisper.cpp et le modèle tiny-q5_1 sont présents; testez une transcription pour confirmer le moteur.",
+        )
+
+    async def test_connection(self) -> VoiceProviderTest:
+        status = self.configuration_status()
+        if status.status != "connected":
+            return status
+        paths = self._paths()
+        if paths is None:
+            return VoiceProviderTest(
+                "local_stt",
+                "configuration_required",
+                "Le dossier AppData local de Whisper est introuvable.",
+            )
+        executable, model = paths
+        try:
+            with tempfile.TemporaryDirectory(prefix="atlas-stt-test-") as temp_dir:
+                wav_path = Path(temp_dir) / "silence.wav"
+                output_path = Path(temp_dir) / "transcript"
+                with wave.open(str(wav_path), "wb") as target:
+                    target.setnchannels(1)
+                    target.setsampwidth(2)
+                    target.setframerate(16_000)
+                    target.writeframes(b"\x00\x00" * 8000)
+                process = await asyncio.create_subprocess_exec(
+                    str(executable),
+                    "-m",
+                    str(model),
+                    "-f",
+                    str(wav_path),
+                    "-l",
+                    "fr",
+                    "-nt",
+                    "-np",
+                    "-otxt",
+                    "-of",
+                    str(output_path),
+                    "-t",
+                    "4",
+                    "-ng",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(executable.parent),
+                )
+                try:
+                    stdout, stderr = await asyncio.wait_for(
+                        process.communicate(),
+                        timeout=90,
+                    )
+                except asyncio.TimeoutError:
+                    process.kill()
+                    await process.communicate()
+                    raise
+                except asyncio.CancelledError:
+                    process.kill()
+                    await process.communicate()
+                    raise
+                if process.returncode:
+                    raise RuntimeError(
+                        f"whisper.cpp a échoué (code {process.returncode}); "
+                        f"sortie {len(stdout) + len(stderr)} octets."
+                    )
+        except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+            return VoiceProviderTest(
+                "local_stt",
+                "error",
+                f"Test Whisper local échoué ({type(exc).__name__}).",
+            )
+        return VoiceProviderTest(
+            "local_stt",
+            "connected",
+            "Whisper a chargé le modèle et traité un WAV silencieux local; une voix humaine reste à tester.",
+        )
+
+    @classmethod
+    def _validate_wav(cls, audio: bytes) -> float:
+        if not audio or len(audio) > cls.MAX_AUDIO_BYTES:
+            raise ValueError("Le fichier WAV est vide ou dépasse la limite de 2 Mio.")
+        try:
+            with wave.open(io.BytesIO(audio), "rb") as source:
+                channels = source.getnchannels()
+                sample_width = source.getsampwidth()
+                sample_rate = source.getframerate()
+                frame_count = source.getnframes()
+                compression = source.getcomptype()
+                frames = source.readframes(frame_count)
+        except (wave.Error, EOFError) as exc:
+            raise ValueError("Le fichier audio doit être un WAV PCM valide.") from exc
+        duration = frame_count / sample_rate if sample_rate else 0
+        if (
+            channels != 1
+            or sample_width != 2
+            or sample_rate != 16_000
+            or compression != "NONE"
+            or duration < 0.35
+            or duration > cls.MAX_DURATION_SECONDS
+            or len(frames) != frame_count * sample_width
+        ):
+            raise ValueError(
+                "Le WAV doit être mono PCM 16 bits à 16 kHz et durer entre 0,35 et 30 secondes."
+            )
+        total_squared = sum(
+            sample * sample
+            for (sample,) in struct.iter_unpack("<h", frames)
+        )
+        rms = math.sqrt(total_squared / frame_count) / 32768 if frame_count else 0
+        if rms < 0.002:
+            raise ValueError("Aucune parole détectée: l’échantillon est silencieux ou trop faible.")
+        return duration
+
+    async def transcribe(
+        self,
+        audio: bytes,
+        language: Literal["fr-FR", "en-GB"],
+    ) -> dict[str, str | int]:
+        if language not in {"fr-FR", "en-GB"}:
+            raise ValueError("Langue STT non prise en charge.")
+        duration = self._validate_wav(audio)
+        status = self.configuration_status()
+        if status.status != "connected":
+            raise RuntimeError(status.detail)
+        paths = self._paths()
+        if paths is None:
+            raise RuntimeError("Le dossier AppData local de Whisper est introuvable.")
+        executable, model = paths
+        started = asyncio.get_running_loop().time()
+        with tempfile.TemporaryDirectory(prefix="atlas-stt-") as temp_dir:
+            wav_path = Path(temp_dir) / "capture.wav"
+            output_path = Path(temp_dir) / "transcript"
+            wav_path.write_bytes(audio)
+            process = await asyncio.create_subprocess_exec(
+                str(executable),
+                "-m",
+                str(model),
+                "-f",
+                str(wav_path),
+                "-l",
+                "fr" if language == "fr-FR" else "en",
+                "-nt",
+                "-np",
+                "-otxt",
+                "-of",
+                str(output_path),
+                "-t",
+                "4",
+                "-ng",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(executable.parent),
+            )
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(),
+                    timeout=90,
+                )
+            except asyncio.TimeoutError as exc:
+                process.kill()
+                await process.communicate()
+                raise RuntimeError("Le délai de transcription locale a été dépassé.") from exc
+            except asyncio.CancelledError:
+                process.kill()
+                await process.communicate()
+                raise
+            if process.returncode:
+                raise RuntimeError(
+                    f"whisper.cpp a échoué (code {process.returncode}); "
+                    f"sortie {len(stdout) + len(stderr)} octets."
+                )
+            transcript_path = output_path.with_suffix(".txt")
+            if not transcript_path.is_file():
+                raise RuntimeError("whisper.cpp n’a pas créé son fichier de transcription.")
+            transcript = transcript_path.read_text(encoding="utf-8").strip()
+            if not transcript:
+                raise ValueError("Whisper n’a reconnu aucune parole dans cet échantillon.")
+            if len(transcript) > 4000:
+                raise ValueError("La transcription dépasse la limite de 4000 caractères.")
+        elapsed_ms = round((asyncio.get_running_loop().time() - started) * 1000)
+        return {
+            "transcript": transcript,
+            "language": language,
+            "duration_ms": elapsed_ms,
+            "audio_duration_ms": round(duration * 1000),
+        }
+
+
 class VoiceProviderRouter:
     def __init__(
         self,
         stt_providers: dict[str, SpeechToTextProvider] | None = None,
         tts_providers: dict[str, TextToSpeechProvider] | None = None,
+        local_stt_provider: LocalWhisperSTTProvider | None = None,
     ) -> None:
         self.stt_providers = stt_providers if stt_providers is not None else {
             "google": GoogleSpeechProvider(),
@@ -880,8 +1112,11 @@ class VoiceProviderRouter:
             "cartesia": CartesiaTTSProvider(),
             "local": LocalPiperTTSProvider(),
         }
+        self.local_stt_provider = local_stt_provider or LocalWhisperSTTProvider()
 
     async def test_provider(self, provider: str) -> VoiceProviderTest:
+        if provider == "local_stt":
+            return await self.local_stt_provider.test_connection()
         if provider == "google":
             engine = self.stt_providers.get(provider)
         elif provider == "deepgram":
@@ -903,6 +1138,13 @@ class VoiceProviderRouter:
                 "Ce moteur vocal n’est pas implémenté ou activé.",
             )
         return await engine.test_connection()
+
+    async def transcribe_local(
+        self,
+        audio: bytes,
+        language: Literal["fr-FR", "en-GB"],
+    ) -> dict[str, str | int]:
+        return await self.local_stt_provider.transcribe(audio, language)
 
     async def open_synthesis_stream(
         self,

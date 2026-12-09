@@ -121,7 +121,11 @@ from .modules.tools import ToolAuthorizationError, tool_registry
 from .modules.weather import WeatherServiceError, weather_service
 from .modules.recovery import recovery_manager
 from .modules.guardian import guardian, idempotency_registry
-from .modules.voice import LocalPiperTTSProvider, voice_provider_router
+from .modules.voice import (
+    LocalPiperTTSProvider,
+    LocalWhisperSTTProvider,
+    voice_provider_router,
+)
 from .modules.voice_commands import interpret_voice_command
 from .modules.voice_recorder import router as voice_recorder_router
 from .modules.perception import (
@@ -278,14 +282,6 @@ app = FastAPI(title="A.T.L.A.S.", version="1.0.0", lifespan=app_lifespan)
 app.include_router(desktop_router)
 app.include_router(core_v2_router)
 app.include_router(voice_recorder_router)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 VOICE_ALLOWED_ORIGINS = AUTH_ALLOWED_ORIGINS
 PERCEPTION_ALLOWED_ORIGINS = VOICE_ALLOWED_ORIGINS
 PERCEPTION_REQUEST_LIMIT = MAX_IMAGE_BYTES + 256 * 1024
@@ -505,6 +501,15 @@ async def limit_image_request_size(request: Request, call_next):
                     content={"detail": "La requête image dépasse la limite autorisée."},
                 )
     return await call_next(request)
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def log_event(db: Session, level: str, category: str, description: str) -> None:
@@ -864,6 +869,7 @@ def _voice_origin_allowed(origin: str | None) -> bool:
 def voice_status():
     settings = get_settings()
     local_tts_status = LocalPiperTTSProvider(settings).configuration_status()
+    local_stt_status = LocalWhisperSTTProvider(settings).configuration_status()
     return {
         "module": "ATLAS VOICE",
         "stt": {
@@ -893,7 +899,14 @@ def voice_status():
                     else "configuration_required"
                 ),
             },
-            "local": {"configured": False, "state": "unavailable"},
+            "local": {
+                "configured": local_stt_status.status == "connected",
+                "state": (
+                    "not_tested"
+                    if local_stt_status.status == "connected"
+                    else local_stt_status.status
+                ),
+            },
             "browser": {"state": "browser_dependent"},
         },
         "tts": {
@@ -990,8 +1003,8 @@ def voice_status():
             ),
         },
         "detail": (
-            "Piper est le moteur TTS local intégré; le STT local reste indisponible "
-            "sans modèle et moteur de décodage compatibles. La reconnaissance du "
+            "Piper est le moteur TTS local intégré; whisper.cpp est utilisé uniquement "
+            "lorsque son exécutable et son modèle local sont présents. La reconnaissance du "
             "navigateur peut transmettre l’audio à un service externe et requiert "
             "le consentement explicite dans l’interface. Les états Cloud ne deviennent "
             "connectés qu’après un test authentifié."
@@ -1025,7 +1038,15 @@ async def test_voice_provider(
     db: Session = Depends(get_db),
 ):
     _require_voice_origin(request)
-    if provider not in {"google", "deepgram", "elevenlabs", "google_tts", "cartesia", "local"}:
+    if provider not in {
+        "google",
+        "deepgram",
+        "elevenlabs",
+        "google_tts",
+        "cartesia",
+        "local",
+        "local_stt",
+    }:
         raise HTTPException(404, "Fournisseur vocal non pris en charge.")
     operation_id = str(uuid.uuid4())
     task = asyncio.current_task()
@@ -1034,7 +1055,7 @@ async def test_voice_provider(
     if not recovery_manager.register(
         operation_id,
         task,
-        OperationCategory.VOICE if provider == "local" else OperationCategory.EXTERNAL,
+        OperationCategory.VOICE if provider in {"local", "local_stt"} else OperationCategory.EXTERNAL,
     ):
         raise HTTPException(409, "Le test vocal n’a pas été admis.")
     try:
@@ -1052,6 +1073,50 @@ async def test_voice_provider(
         "status": result.status,
         "detail": result.detail,
     }
+
+
+@app.post("/api/voice/stt/local/transcribe")
+async def transcribe_local_voice(
+    request: Request,
+    file: UploadFile = File(...),
+    language: str = Form(...),
+    db: Session = Depends(get_db),
+):
+    _require_voice_origin(request)
+    sentinel.authorize_or_raise(
+        OperationCategory.VOICE,
+        actor=getattr(request.state, "auth_role", "anonymous"),
+    )
+    if language not in {"fr-FR", "en-GB"}:
+        raise HTTPException(422, "Langue STT non prise en charge.")
+    status = LocalWhisperSTTProvider(get_settings()).configuration_status()
+    if status.status != "connected":
+        raise HTTPException(503, status.detail)
+    try:
+        audio = await file.read(LocalWhisperSTTProvider.MAX_AUDIO_BYTES + 1)
+    finally:
+        await file.close()
+    if len(audio) > LocalWhisperSTTProvider.MAX_AUDIO_BYTES:
+        raise HTTPException(413, "Le fichier audio dépasse la limite de 2 Mio.")
+    try:
+        result = await voice_provider_router.transcribe_local(audio, language)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        log_event(
+            db,
+            "error",
+            "voice",
+            f"Transcription locale échouée ({type(exc).__name__}).",
+        )
+        raise HTTPException(502, str(exc)) from exc
+    log_event(
+        db,
+        "info",
+        "voice",
+        f"Transcription locale terminée ({language}, {result['audio_duration_ms']} ms).",
+    )
+    return result
 
 
 @app.websocket("/api/voice/stt/stream")
@@ -1416,7 +1481,11 @@ async def voice_tts_stream(
         headers={
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": 'inline; filename="friday-response.mp3"',
+            "Content-Disposition": (
+                'inline; filename="atlas-voice-response.wav"'
+                if upstream.media_type == "audio/wav"
+                else 'inline; filename="atlas-voice-response.mp3"'
+            ),
         },
     )
 
@@ -1742,6 +1811,10 @@ async def chat(
         for message in reversed(history)
     ]
     if not payload.persist:
+        context.extend(
+            {"role": message.role, "content": message.content}
+            for message in payload.ephemeral_context
+        )
         context.append({"role": "user", "content": payload.content})
         if payload.knowledge_enabled and payload.knowledge_query:
             context.append(
@@ -1805,6 +1878,14 @@ async def chat(
         f"{system_prompt}\n\n"
         f"{format_capability_context(_runtime_capabilities(db, request))}"
     )
+    if payload.local_only:
+        system_prompt = (
+            f"{system_prompt}\n\n"
+            "MODE STRICTEMENT LOCAL\n"
+            "Réponds uniquement à partir du message et du contexte de conversation fournis. "
+            "Aucune recherche web, aucun fournisseur distant et aucun outil externe ne sont "
+            "autorisés dans ce mode. Si une information manque, indique cette limite."
+        )
     if not payload.knowledge_enabled and not payload.analysis_query:
         system_prompt = (
             f"{system_prompt}\n\n"
@@ -1832,6 +1913,7 @@ async def chat(
         system_prompt = f"{system_prompt}\n\n{PERCEPTION_CONTEXT_INSTRUCTION}"
     if (
         payload.knowledge_enabled
+        and not payload.local_only
         and not _is_brief_acknowledgment(payload.content)
         and PERCEPTION_CONTEXT_MARKER not in payload.content
     ):
@@ -1875,10 +1957,12 @@ async def chat(
             "Recherche publique autorisée par l'utilisateur; "
             f"{len(knowledge_result['evidence'])} élément(s) de preuve reçu(s).",
         )
+    generation_options = {"max_output_tokens": 256} if payload.local_only else {}
     generation = asyncio.create_task(
         ai_router.generate_with_metadata(
             [{"role": "system", "content": system_prompt}, *context],
-            payload.provider,
+            "local" if payload.local_only else payload.provider,
+            **generation_options,
         )
     )
     if not recovery_manager.register(operation_id, generation):

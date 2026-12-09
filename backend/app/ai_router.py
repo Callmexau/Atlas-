@@ -501,6 +501,13 @@ class AIRouter:
             )
             for message in messages
         )
+        if requested_provider and requested_provider.strip().lower() == "local":
+            if has_image_input:
+                raise AIProviderError(
+                    "Le CORE local ne prend pas en charge les images.",
+                    provider="local",
+                )
+            return await self._generate_local(messages, max_output_tokens, settings)
         task_providers = self._task_provider_names(settings, task or "chat")
         provider = (
             requested_provider
@@ -511,6 +518,13 @@ class AIRouter:
                 "Configuration requise: aucun fournisseur IA n'a été sélectionné."
             )
         specs = _provider_specs(settings)
+        if provider == "local":
+            if has_image_input:
+                raise AIProviderError(
+                    "Le CORE local ne prend pas en charge les images.",
+                    provider="local",
+                )
+            return await self._generate_local(messages, max_output_tokens, settings)
         if provider not in specs:
             raise AIProviderError(f"Fournisseur inconnu: {provider}.")
         if has_image_input and provider != "gemini":
@@ -617,6 +631,105 @@ class AIRouter:
         if last_error is not None:
             raise last_error
         raise AIProviderError("Aucun fournisseur IA configuré n'est disponible.")
+
+    async def _generate_local(
+        self,
+        messages: list[dict[str, Any]],
+        max_output_tokens: int | None,
+        settings,
+    ) -> tuple[str, str, str, str]:
+        if not settings.atlas_local_core_enabled:
+            raise AIProviderError(
+                "Le moteur CORE local est désactivé.",
+                provider="local",
+            )
+        model = settings.atlas_local_core_model.strip()
+        if not model:
+            raise AIProviderError(
+                "Le modèle CORE local n’est pas configuré.",
+                provider="local",
+            )
+        options = {
+            "num_ctx": 4096,
+            "num_thread": 4,
+            "num_predict": min(max_output_tokens or 256, 512),
+        }
+        local_messages: list[dict[str, Any]] = []
+        if messages and messages[0].get("role") == "system":
+            local_messages.append(
+                {
+                    "role": "system",
+                    "content": str(messages[0].get("content", ""))[:8000],
+                }
+            )
+        remaining_chars = 9000
+        context_messages: list[dict[str, Any]] = []
+        for message in reversed(messages[1:] if local_messages else messages):
+            content = message.get("content")
+            if not isinstance(content, str) or not content:
+                continue
+            bounded_content = content[-remaining_chars:]
+            context_messages.append(
+                {"role": message.get("role"), "content": bounded_content}
+            )
+            remaining_chars -= len(bounded_content)
+            if remaining_chars <= 0:
+                break
+        local_messages.extend(reversed(context_messages))
+        payload = {
+            "model": model,
+            "messages": local_messages,
+            "stream": False,
+            "options": options,
+            "keep_alive": "0",
+        }
+        client_options: dict[str, Any] = {
+            "timeout": httpx.Timeout(90, connect=3),
+            "trust_env": False,
+        }
+        if self._transport is not None:
+            client_options["transport"] = self._transport
+        try:
+            async with httpx.AsyncClient(**client_options) as client:
+                response = await client.post(
+                    "http://127.0.0.1:11434/api/chat",
+                    json=payload,
+                )
+        except httpx.TimeoutException as exc:
+            raise AIProviderError(
+                "Le CORE local Ollama a dépassé son délai de réponse.",
+                provider="local",
+                retryable=False,
+            ) from exc
+        except httpx.RequestError as exc:
+            raise AIProviderError(
+                f"Le CORE local Ollama est inaccessible ({type(exc).__name__}).",
+                provider="local",
+                retryable=False,
+            ) from exc
+        if response.status_code >= 400:
+            raise AIProviderError(
+                f"Le CORE local Ollama a refusé la requête (HTTP {response.status_code}).",
+                provider="local",
+                status_code=response.status_code,
+                retryable=False,
+            )
+        try:
+            result = response.json()
+            content = result["message"]["content"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise AIProviderError(
+                "Le CORE local Ollama a renvoyé une réponse invalide.",
+                provider="local",
+                retryable=False,
+            ) from exc
+        if not isinstance(content, str) or not content.strip():
+            raise AIProviderError(
+                "Le CORE local Ollama n’a renvoyé aucun texte.",
+                provider="local",
+                retryable=False,
+            )
+        return content.strip(), "local", model, "local"
 
     async def _request_provider(
         self,

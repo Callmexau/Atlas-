@@ -50,6 +50,7 @@ import MusicModule, { type MusicModuleHandle } from './modules/MusicModule'
 import TranslateModule, { type TranslateModuleHandle } from './modules/TranslateModule'
 import DesktopModule, { type DesktopModuleHandle } from './modules/DesktopModule'
 import VoiceRecorderModule, { type VoiceRecorderStatus } from './modules/VoiceRecorderModule'
+import AudioHardwareDiagnostic from './modules/AudioHardwareDiagnostic'
 import { startDoubleClapWake, type DoubleClapWakeHandle } from './modules/doubleClapWake'
 import { startBargeInMonitor, type BargeInMonitorHandle } from './modules/bargeInMonitor'
 import { parseDesktopIntent } from './modules/desktopIntent'
@@ -57,7 +58,9 @@ import { parseMusicIntent } from './modules/musicIntent'
 import { normalizeRecoveryCommand, resetBrowserVoice } from './modules/recovery'
 import {
   playElevenLabsStream,
+  startLocalAudioCapture,
   startSpeechStream,
+  type LocalAudioCapture,
   type StreamingRecognition,
 } from './modules/fridayVoice'
 import {
@@ -81,6 +84,7 @@ const moduleLabels: Record<string, string> = {
   Jeux: 'ATLAS GAMES',
   Mémoire: 'Griot · MÉMOIRE',
   Voix: 'F.R.I.D.A.Y. · VOIX',
+  'Diagnostic matériel': 'A.T.L.A.S. · DIAGNOSTIC AUDIO',
   'Enregistreur vocal': 'F.R.I.D.A.Y. · ENREGISTREUR',
   Récupération: 'J.A.R.V.I.S. · RECOVERY',
   Cyber: 'ULTRON CYBER',
@@ -95,6 +99,7 @@ const navIcons: Record<string, ReactNode> = {
   Jeux: <Gamepad2 />,
   Mémoire: <Brain />,
   Voix: <AudioLines />,
+  'Diagnostic matériel': <Mic />,
   'Enregistreur vocal': <Mic />,
   Récupération: <Wrench />,
   Environnement: <Globe2 />,
@@ -487,6 +492,8 @@ function App() {
   const [recoveryNotice, setRecoveryNotice] = useState('')
   const [recoveryEvents, setRecoveryEvents] = useState<RecoveryEvent[]>([])
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('inactif')
+  const [microphoneLevel, setMicrophoneLevel] = useState(0)
+  const [voiceOutputLevel, setVoiceOutputLevel] = useState(0)
   const [voiceError, setVoiceError] = useState('')
   const [voiceMode, setVoiceMode] = useState(
     () => localStorage.getItem('atlas.voice.autoSpeak') === 'true',
@@ -535,7 +542,7 @@ function App() {
     return saved === 'browser' || saved === 'elevenlabs' || saved === 'google' || saved === 'cartesia' || saved === 'local' ? saved : 'local'
   })
   const [transcriptRetention, setTranscriptRetention] = useState(
-    () => localStorage.getItem('atlas.voice.retainTranscripts') !== 'false',
+    () => localStorage.getItem('atlas.voice.retainTranscripts') === 'true',
   )
   const [voiceServiceStatus, setVoiceServiceStatus] = useState<VoiceServiceStatus | null>(null)
   const [voiceProviderTests, setVoiceProviderTests] = useState<Record<string, VoiceProviderTest>>({})
@@ -632,9 +639,15 @@ function App() {
   const conversationIdRef = useRef<number | null>(null)
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null)
   const googleRecognitionRef = useRef<StreamingRecognition | null>(null)
+  const localAudioCaptureRef = useRef<LocalAudioCapture | null>(null)
+  const localSTTAbortRef = useRef<AbortController | null>(null)
   const microphoneStreamRef = useRef<MediaStream | null>(null)
   const ttsAbortRef = useRef<AbortController | null>(null)
   const voiceDraftRef = useRef(false)
+  const localVoiceContextRef = useRef<Array<{ role: 'user' | 'assistant'; content: string }>>([])
+  const localVoiceContextConversationRef = useRef<number | null>(null)
+  const sttProviderRef = useRef(sttProvider)
+  sttProviderRef.current = sttProvider
   const continuousConversationRef = useRef(continuousConversation)
   continuousConversationRef.current = continuousConversation
   const microphoneMutedRef = useRef(microphoneMuted)
@@ -917,7 +930,7 @@ function App() {
     }
   }
 
-  async function testVoiceProvider(name: 'google' | 'deepgram' | 'elevenlabs' | 'google_tts' | 'cartesia' | 'local') {
+  async function testVoiceProvider(name: 'google' | 'deepgram' | 'elevenlabs' | 'google_tts' | 'cartesia' | 'local' | 'local_stt') {
     try {
       const result = await request(`/api/voice/providers/${name}/test`, {
         method: 'POST',
@@ -942,6 +955,8 @@ function App() {
       setPendingPermission(null)
       conversationIdRef.current = id
       setConversationId(id)
+      localVoiceContextConversationRef.current = id
+      localVoiceContextRef.current = []
       const history = await request(`/api/conversations/${id}/messages`)
       shouldAutoScrollRef.current = true
       setIsAtLatestMessage(true)
@@ -975,6 +990,8 @@ function App() {
       setPendingPermission(null)
       conversationIdRef.current = null
       setConversationId(null)
+      localVoiceContextConversationRef.current = null
+      localVoiceContextRef.current = []
       setMessages([])
     }
     await refreshAll()
@@ -1083,6 +1100,10 @@ function App() {
     voiceSubmissionSessionRef.current = null
     voiceEndedSessionRef.current = null
     voiceTranscriptReadyRef.current = false
+    localAudioCaptureRef.current?.abort()
+    localAudioCaptureRef.current = null
+    localSTTAbortRef.current?.abort()
+    localSTTAbortRef.current = null
     googleRecognitionRef.current?.abort()
     googleRecognitionRef.current = null
     ttsAbortRef.current?.abort()
@@ -1312,7 +1333,7 @@ function App() {
     if (muted || privateMode) {
       stopDoubleClapWake()
       stopBargeInMonitor()
-      stopListening()
+      stopListening(false, true)
       stopSpeaking(false)
       setRecorderStopRequestId((current) => current + 1)
     }
@@ -1389,7 +1410,7 @@ function App() {
       }
       if (action === 'standby') {
         stopSpeaking(false)
-        stopListening()
+        stopListening(false, true)
         setRecorderStopRequestId((current) => current + 1)
         setRecoveryNotice('Voix en veille. Aucun service backend ni système externe n’a été arrêté.')
         return true
@@ -1397,7 +1418,7 @@ function App() {
       if (action === 'shutdown_request') {
         if (window.confirm('Cette commande ne peut arrêter que la voix, l’écoute et l’enregistrement local. Aucun service backend ou ordinateur ne sera éteint. Continuer ?')) {
           stopSpeaking(false)
-          stopListening()
+          stopListening(false, true)
           setRecorderStopRequestId((current) => current + 1)
           setRecoveryNotice('Voix et enregistrement arrêtés. L’arrêt complet du système n’est pas disponible par commande vocale.')
         }
@@ -1459,7 +1480,7 @@ function App() {
     }
     if (['arrête la voix', 'arrete la voix', 'coupe la voix'].includes(command)) {
       stopSpeaking(false)
-      stopListening()
+      stopListening(false, true)
       setRecoveryNotice('Lecture vocale arrêtée sur commande.')
       await recordRecoveryEvent('voice_reset', 'ATLAS VOICE', 'success', 'Lecture vocale interrompue par commande vocale.')
       return true
@@ -1475,16 +1496,21 @@ function App() {
     return false
   }
 
-  async function sendMessage(event: FormEvent) {
-    event.preventDefault()
+  async function sendMessage(event?: FormEvent, voiceText?: string) {
+    event?.preventDefault()
     const image = selectedImage
-    const question = input.trim()
+    const question = (voiceText ?? input).trim()
+    const localVoiceTurn = voiceText !== undefined
+    if (localVoiceTurn) voiceDraftRef.current = true
+    const persistUserTurn = !voiceDraftRef.current || transcriptRetention
     if ((!question && !image) || loading || chatSubmissionLockRef.current) return
     const content = question || 'Analyse cette image et décris uniquement les éléments observables.'
     const pending = pendingPermission?.conversationId === conversationId
       ? pendingPermission
       : null
     const permissionApproved = Boolean(
+      !localVoiceTurn
+      &&
       pending
       && !image
       && isExplicitPermissionResponse(question),
@@ -1514,7 +1540,9 @@ function App() {
           setTranscript('')
           setMessages((current) => [
             ...current,
-            { id: crypto.randomUUID(), role: 'user', content, provider: 'user', mode: 'local' },
+            ...(!localVoiceTurn || persistUserTurn
+              ? [{ id: crypto.randomUUID(), role: 'user' as const, content, provider: 'user', mode: 'local' }]
+              : []),
             {
               id: crypto.randomUUID(),
               role: 'assistant',
@@ -1524,6 +1552,10 @@ function App() {
             },
           ])
           setVoiceStatus('inactif')
+          if ((voiceMode || localVoiceTurn) && voiceEnabled) speakText(
+            'J’ai préparé le texte dans TRANSLATE. Vérifiez la langue cible et confirmez l’envoi avant de lancer la traduction.',
+            localVoiceTurn,
+          )
           return
         }
         const desktopIntent = parseDesktopIntent(content)
@@ -1574,11 +1606,13 @@ function App() {
           setIsAtLatestMessage(true)
           setMessages((current) => [
             ...current,
-            { id: crypto.randomUUID(), role: 'user', content, provider: 'user', mode: 'local' },
+            ...(!localVoiceTurn || persistUserTurn
+              ? [{ id: crypto.randomUUID(), role: 'user' as const, content, provider: 'user', mode: 'local' }]
+              : []),
             { id: crypto.randomUUID(), role: 'assistant', content: reply, provider: 'desktop', mode: 'local' },
           ])
           setVoiceStatus('inactif')
-          if (voiceMode && voiceEnabled) speakText(reply)
+          if ((voiceMode || localVoiceTurn) && voiceEnabled) speakText(reply, localVoiceTurn)
           return
         }
         const musicIntent = parseMusicIntent(content)
@@ -1591,11 +1625,13 @@ function App() {
           setIsAtLatestMessage(true)
           setMessages((current) => [
             ...current,
-            { id: crypto.randomUUID(), role: 'user', content, provider: 'user', mode: 'local' },
+            ...(!localVoiceTurn || persistUserTurn
+              ? [{ id: crypto.randomUUID(), role: 'user' as const, content, provider: 'user', mode: 'local' }]
+              : []),
             { id: crypto.randomUUID(), role: 'assistant', content: musicResponse, provider: 'music', mode: 'local' },
           ])
           setVoiceStatus('inactif')
-          if (voiceMode && voiceEnabled) speakText(musicResponse)
+          if ((voiceMode || localVoiceTurn) && voiceEnabled) speakText(musicResponse, localVoiceTurn)
           return
         }
       }
@@ -1610,12 +1646,18 @@ function App() {
         setConversationId(id)
       }
       if (!id) throw new Error('Impossible de déterminer la conversation active.')
+      if (localVoiceContextConversationRef.current !== id) {
+        localVoiceContextConversationRef.current = id
+        localVoiceContextRef.current = []
+      }
       const displayContent = image ? `${content}\n\n[Image jointe : ${image.name}]` : content
       setInput('')
       shouldAutoScrollRef.current = true
       setIsAtLatestMessage(true)
       const localMessageId = crypto.randomUUID()
-      setMessages((current) => [...current, { id: localMessageId, role: 'user', content: displayContent, provider: 'user', mode: 'live' }])
+      if (!localVoiceTurn || persistUserTurn) {
+        setMessages((current) => [...current, { id: localMessageId, role: 'user', content: displayContent, provider: 'user', mode: 'live' }])
+      }
       setLoading(true)
       setVoiceStatus('réflexion')
       const requestOperation = {
@@ -1626,7 +1668,7 @@ function App() {
         component: 'ATLAS CORE',
       }
       operation = requestOperation
-      const operationTimeoutMs = requestCouncilMode || image ? 180000 : 65000
+      const operationTimeoutMs = requestCouncilMode || image || localVoiceTurn ? 180000 : 65000
       requestOperation.timeoutId = window.setTimeout(() => {
         if (activeOperationsRef.current.has(requestOperation.id)) {
           void cancelInteraction(
@@ -1676,11 +1718,15 @@ function App() {
         },
         body: JSON.stringify({
           content: coreContent,
-          provider: requestCouncilMode ? null : provider || null,
-          persist: !voiceDraftRef.current || transcriptRetention,
-          knowledge_enabled: searchEnabledForRequest,
-          ...(knowledgeQuery ? { knowledge_query: knowledgeQuery } : {}),
-          ...(analysisQuery ? { analysis_query: analysisQuery } : {}),
+          provider: localVoiceTurn ? 'local' : requestCouncilMode ? null : provider || null,
+          persist: persistUserTurn,
+          local_only: localVoiceTurn,
+          ephemeral_context: localVoiceTurn && !persistUserTurn
+            ? localVoiceContextRef.current.slice(-12)
+            : [],
+          knowledge_enabled: !localVoiceTurn && searchEnabledForRequest,
+          ...(!localVoiceTurn && knowledgeQuery ? { knowledge_query: knowledgeQuery } : {}),
+          ...(!localVoiceTurn && analysisQuery ? { analysis_query: analysisQuery } : {}),
         }),
       }
       let answer: {
@@ -1706,6 +1752,13 @@ function App() {
       voiceDraftRef.current = false
       setTranscript('')
       if (requestOperation.controller.signal.aborted) return
+      if (localVoiceTurn && !persistUserTurn) {
+        localVoiceContextRef.current = [
+          ...localVoiceContextRef.current,
+          { role: 'user' as const, content },
+          { role: 'assistant' as const, content: answer.content },
+        ].slice(-12)
+      }
       if (permissionApproved) setPendingPermission(null)
       else if (
         (answer.permission_request === 'public_sources'
@@ -1723,7 +1776,9 @@ function App() {
         setSelectedImage(null)
         if (imageInputRef.current) imageInputRef.current.value = ''
       }
-      if (voiceMode && voiceEnabled) speakText(answer.content)
+      if ((voiceMode || localVoiceTurn) && voiceEnabled) {
+        speakText(answer.content, localVoiceTurn)
+      }
       else setVoiceStatus('inactif')
       await refreshAll()
     } catch (error) {
@@ -1737,8 +1792,13 @@ function App() {
           }
         }
       } else {
-        const safeMessage = conversationErrorMessage(error)
+        const localCoreMessage = error instanceof Error ? error.message : ''
+        const safeMessage = localVoiceTurn
+          && /^Le CORE local Ollama a refusé la requête \(HTTP \d{3}\)\.$/.test(localCoreMessage)
+          ? localCoreMessage
+          : conversationErrorMessage(error)
         setBackendError(safeMessage)
+        if (localVoiceTurn) setVoiceError(safeMessage)
         setVoiceStatus('erreur')
         setMessages((current) => [...current, {
           id: crypto.randomUUID(),
@@ -1750,6 +1810,7 @@ function App() {
       }
     } finally {
       chatSubmissionLockRef.current = false
+      if (localVoiceTurn) voiceDraftRef.current = false
       if (continuousResumePendingRef.current && continuousConversationRef.current) {
         continuousResumePendingRef.current = false
         window.setTimeout(() => resumeContinuousListening(), 0)
@@ -1897,6 +1958,7 @@ function App() {
 
   function stopVoiceActivityMonitor() {
     voiceActivityMonitorActiveRef.current = false
+    setMicrophoneLevel(0)
     if (voiceActivityFrameRef.current !== null) {
       window.cancelAnimationFrame(voiceActivityFrameRef.current)
       voiceActivityFrameRef.current = null
@@ -1926,6 +1988,7 @@ function App() {
       const samples = new Float32Array(analyser.fftSize)
       let heardSpeech = false
       let lastSpeechAt = 0
+      let lastLevelUpdate = 0
       const monitor = () => {
         if (
           !voiceActivityMonitorActiveRef.current
@@ -1939,6 +2002,10 @@ function App() {
         analyser.getFloatTimeDomainData(samples)
         const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length)
         const now = performance.now()
+        if (now - lastLevelUpdate >= 80) {
+          setMicrophoneLevel(rms)
+          lastLevelUpdate = now
+        }
         if (rms >= 0.02) {
           heardSpeech = true
           lastSpeechAt = now
@@ -2032,6 +2099,26 @@ function App() {
     voiceSubmissionSessionRef.current = null
     voiceEndedSessionRef.current = null
     voiceTranscriptReadyRef.current = false
+    if (localAudioCaptureRef.current) {
+      if (abort) {
+        localAudioCaptureRef.current.abort()
+        localAudioCaptureRef.current = null
+        microphoneStreamRef.current = null
+        voiceSessionRef.current += 1
+        setVoiceStatus('inactif')
+      } else {
+        setVoiceStatus('transcription')
+        localAudioCaptureRef.current.stop()
+      }
+      return
+    }
+    if (localSTTAbortRef.current) {
+      localSTTAbortRef.current.abort()
+      localSTTAbortRef.current = null
+      voiceSessionRef.current += 1
+      setVoiceStatus('inactif')
+      return
+    }
     if (googleRecognitionRef.current) {
       if (abort) {
         googleRecognitionRef.current.abort()
@@ -2055,6 +2142,53 @@ function App() {
     setVoiceStatus('inactif')
   }
 
+  async function transcribeLocalAudio(
+    wav: Blob,
+    language: 'fr-FR' | 'en-GB',
+    session: number,
+  ) {
+    const controller = new AbortController()
+    localSTTAbortRef.current = controller
+    try {
+      const formData = new FormData()
+      formData.append('file', wav, 'capture.wav')
+      formData.append('language', language)
+      const result = await request('/api/voice/stt/local/transcribe', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'X-Atlas-Voice-Request': '1' },
+        body: formData,
+      }) as { transcript: string; language: string; duration_ms: number }
+      if (session !== voiceSessionRef.current || controller.signal.aborted) return
+      const recognized = result.transcript.trim()
+      if (!recognized) throw new Error('Whisper n’a reconnu aucune parole.')
+      setTranscript(transcriptRetention ? recognized : '')
+      setVoiceError('')
+      setVoiceStatus('transcription')
+      const handled = await runVoiceRecoveryCommand(recognized)
+      if (session !== voiceSessionRef.current) return
+      if (handled) {
+        voiceDraftRef.current = false
+        setInput('')
+        setTranscript('')
+        setVoiceStatus('inactif')
+        return
+      }
+      voiceDraftRef.current = true
+      setPage('Accueil')
+      setVoiceStatus('inactif')
+      void sendMessage(undefined, recognized)
+    } catch (error) {
+      if (controller.signal.aborted || session !== voiceSessionRef.current) return
+      const detail = `Transcription locale échouée: ${(error as Error).message}`
+      setVoiceError(detail)
+      setVoiceStatus('erreur')
+      void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'failed', detail)
+    } finally {
+      if (localSTTAbortRef.current === controller) localSTTAbortRef.current = null
+    }
+  }
+
   async function startListening() {
     if (microphoneMutedRef.current || privateVoiceModeRef.current) {
       setRecoveryNotice('Le microphone est désactivé; réactivez-le depuis l’interface.')
@@ -2068,16 +2202,76 @@ function App() {
       return
     }
     stopDoubleClapWake()
-    if (recognitionRef.current || googleRecognitionRef.current) return
+    if (
+      recognitionRef.current
+      || googleRecognitionRef.current
+      || localAudioCaptureRef.current
+      || localSTTAbortRef.current
+    ) return
     const session = ++voiceSessionRef.current
     voiceEndedSessionRef.current = null
     voiceSubmissionSessionRef.current = null
     voiceTranscriptReadyRef.current = false
     if (voiceStatus === 'parole' || voiceStatus === 'synthèse') stopSpeaking(false)
     if (sttProvider === 'local') {
-      setVoiceError('Service vocal non configuré: moteur STT local non installé.')
-      setVoiceStatus('erreur')
-      void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'unavailable', 'Le moteur STT local n’est pas installé.')
+      if (!voiceServiceStatus?.stt.local.configured) {
+        setVoiceError('Whisper local et son modèle multilingue ne sont pas installés.')
+        setVoiceStatus('erreur')
+        return
+      }
+      if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') {
+        setVoiceError('Capture microphone ou Web Audio indisponible dans ce navigateur.')
+        setVoiceStatus('erreur')
+        return
+      }
+      setVoiceStatus('connexion')
+      setVoiceError('')
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        })
+        if (session !== voiceSessionRef.current) {
+          stream.getTracks().forEach((track) => track.stop())
+          return
+        }
+        microphoneStreamRef.current = stream
+        const capture = await startLocalAudioCapture(
+          stream,
+          (wav) => {
+            if (session !== voiceSessionRef.current) return
+            localAudioCaptureRef.current = null
+            microphoneStreamRef.current = null
+            setVoiceStatus('transcription')
+            void transcribeLocalAudio(wav, voiceLanguage, session)
+          },
+          (detail) => {
+            if (session !== voiceSessionRef.current) return
+            localAudioCaptureRef.current = null
+            microphoneStreamRef.current = null
+            setVoiceError(detail)
+            setVoiceStatus('erreur')
+            void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'failed', detail)
+          },
+          (level) => {
+            if (session === voiceSessionRef.current) setMicrophoneLevel(level)
+          },
+        )
+        if (session !== voiceSessionRef.current) {
+          capture.abort()
+          return
+        }
+        localAudioCaptureRef.current = capture
+        setTranscript('')
+        setVoiceStatus('écoute')
+      } catch (error) {
+        if (session !== voiceSessionRef.current) return
+        const detail = `Capture microphone locale impossible: ${(error as Error).message}`
+        setVoiceError(detail)
+        setVoiceStatus('erreur')
+        microphoneStreamRef.current?.getTracks().forEach((track) => track.stop())
+        microphoneStreamRef.current = null
+        void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'failed', detail)
+      }
       return
     }
     if (sttProvider === 'google' || sttProvider === 'deepgram') {
@@ -2284,6 +2478,7 @@ function App() {
       || voiceStatus === 'parole'
       || voiceStatus === 'synthèse'
     ttsPlaybackActiveRef.current = false
+    setVoiceOutputLevel(0)
     stopBargeInMonitor()
     speechSessionRef.current += 1
     ttsAbortRef.current?.abort()
@@ -2300,18 +2495,24 @@ function App() {
     if (resumeListening) resumeContinuousListening()
   }
 
-  function speakText(text: string) {
+  function speakText(text: string, forceLocal = false) {
     if (!voiceEnabled) {
       setVoiceError('F.R.I.D.A.Y. VOICE est désactivé dans les paramètres.')
       return
     }
-    if (ttsProvider === 'local' || ttsProvider === 'elevenlabs' || ttsProvider === 'google' || ttsProvider === 'cartesia') {
-      if (ttsProvider === 'local' && voiceProviderTests.local?.status !== 'connected') {
+    const selectedProvider = forceLocal ? 'local' : ttsProvider
+    if (selectedProvider === 'local' || selectedProvider === 'elevenlabs' || selectedProvider === 'google' || selectedProvider === 'cartesia') {
+      if (
+        selectedProvider === 'local'
+        && (forceLocal
+          ? !voiceServiceStatus?.tts.local.configured
+          : voiceProviderTests.local?.status !== 'connected')
+      ) {
         setVoiceError('Piper local n’est pas prêt. Testez-le dans les paramètres; le navigateur ne sera pas utilisé automatiquement.')
         setVoiceStatus('erreur')
         return
       }
-      if (ttsProvider === 'local') {
+      if (selectedProvider === 'local') {
         const controller = new AbortController()
         ttsAbortRef.current?.abort()
         ttsAbortRef.current = controller
@@ -2324,9 +2525,16 @@ function App() {
             setVoiceStatus('parole')
             void startBargeInMonitoring(session)
           }
-        }, 'local').then(() => {
+        }, 'local', (level) => {
+          if (session === speechSessionRef.current) setVoiceOutputLevel(level)
+        }, (error) => {
+          if (session === speechSessionRef.current) {
+            setVoiceError(`Synchronisation audio holographique indisponible: ${error.message}`)
+          }
+        }).then(() => {
           if (session === speechSessionRef.current) {
             ttsPlaybackActiveRef.current = false
+            setVoiceOutputLevel(0)
             stopBargeInMonitor()
             setVoiceStatus('inactif')
             resumeContinuousListening()
@@ -2334,6 +2542,7 @@ function App() {
         }).catch((error) => {
           if (controller.signal.aborted || session !== speechSessionRef.current) return
           ttsPlaybackActiveRef.current = false
+          setVoiceOutputLevel(0)
           stopBargeInMonitor()
           const detail = `Synthèse locale échouée: ${(error as Error).message}`
           setVoiceError(detail)
@@ -2344,14 +2553,14 @@ function App() {
         })
         return
       }
-      const testName = ttsProvider === 'google' ? 'google_tts' : ttsProvider
+      const testName = selectedProvider === 'google' ? 'google_tts' : selectedProvider
       if (voiceProviderTests[testName]?.status !== 'connected') {
-        setVoiceError(`Testez d’abord la connexion ${ttsProvider} depuis les paramètres.`)
+        setVoiceError(`Testez d’abord la connexion ${selectedProvider} depuis les paramètres.`)
         setVoiceStatus('erreur')
         return
       }
-      if (!voiceServiceStatus?.tts[ttsProvider].voices[voiceLanguage]) {
-        setVoiceError(`Service vocal non configuré: aucune voix ${ttsProvider} n’est définie pour ${voiceLanguage}.`)
+      if (!voiceServiceStatus?.tts[selectedProvider].voices[voiceLanguage]) {
+        setVoiceError(`Service vocal non configuré: aucune voix ${selectedProvider} n’est définie pour ${voiceLanguage}.`)
         setVoiceStatus('erreur')
         return
       }
@@ -2367,7 +2576,7 @@ function App() {
           setVoiceStatus('parole')
           void startBargeInMonitoring(session)
         }
-      }, ttsProvider).then(() => {
+      }, selectedProvider).then(() => {
         if (session === speechSessionRef.current) {
           ttsPlaybackActiveRef.current = false
           stopBargeInMonitor()
@@ -2379,13 +2588,18 @@ function App() {
         if (session !== speechSessionRef.current) return
         ttsPlaybackActiveRef.current = false
         stopBargeInMonitor()
-        const detail = `Synthèse ${ttsProvider} échouée: ${(error as Error).message}`
+        const detail = `Synthèse ${selectedProvider} échouée: ${(error as Error).message}`
         setVoiceError(detail)
         setVoiceStatus('erreur')
         void recordRecoveryEvent('incident', 'F.R.I.D.A.Y. VOICE', 'failed', detail)
       }).finally(() => {
         if (ttsAbortRef.current === controller) ttsAbortRef.current = null
       })
+      return
+    }
+    if (forceLocal) {
+      setVoiceError('Le moteur Piper local n’est pas disponible; aucune synthèse distante ou navigateur ne sera utilisée en repli.')
+      setVoiceStatus('erreur')
       return
     }
     if (!('speechSynthesis' in window) || !text) {
@@ -2461,7 +2675,12 @@ function App() {
         || voiceStatus === 'écoute'
         || voiceStatus === 'transcription'
         || voiceStatus === 'connexion')
-    ) stopListening()
+    ) stopListening(false, true)
+    if (value === 'local' && continuousConversationRef.current) {
+      continuousConversationRef.current = false
+      setContinuousConversationState(false)
+      localStorage.setItem('atlas.voice.continuous', 'false')
+    }
     setSttProvider(value)
     localStorage.setItem('atlas.voice.sttProvider', value)
   }
@@ -2540,8 +2759,19 @@ function App() {
   }
 
   function changeVoiceRouteMode(mode: VoiceRouteMode) {
-    if (mode === 'local' || mode === 'hybrid') {
-      setVoiceError('Les moteurs locaux ne sont pas encore installés; ce mode reste indisponible.')
+    if (mode === 'local') {
+      if (!voiceServiceStatus?.stt.local.configured) {
+        setVoiceError('Whisper local et son modèle multilingue ne sont pas installés.')
+        return
+      }
+      setVoiceRouteMode(mode)
+      localStorage.setItem('atlas.voice.mode', mode)
+      changeSttProvider('local')
+      changeTtsProvider('local')
+      return
+    }
+    if (mode === 'hybrid') {
+      setVoiceError('Le mode hybride n’est pas activé; aucun basculement automatique vers un fournisseur distant.')
       return
     }
     setVoiceRouteMode(mode)
@@ -2561,7 +2791,7 @@ function App() {
     if (!enabled) {
       stopDoubleClapWake()
       changeAutoSpeak(false)
-      stopListening()
+      stopListening(false, true)
       stopSpeaking(false)
     }
   }
@@ -2612,8 +2842,14 @@ function App() {
 
   useEffect(() => {
     if (page === 'Accueil' || page === 'Conversations') return
-    if (continuousConversationRef.current || recognitionRef.current || googleRecognitionRef.current) {
-      stopListening()
+    if (
+      continuousConversationRef.current
+      || recognitionRef.current
+      || googleRecognitionRef.current
+      || localAudioCaptureRef.current
+      || localSTTAbortRef.current
+    ) {
+      stopListening(false, true)
     }
   }, [page])
 
@@ -2625,7 +2861,7 @@ function App() {
       if (document.visibilityState === 'hidden') {
         stopDoubleClapWake()
         stopBargeInMonitor()
-        stopListeningEvent()
+        stopListeningEvent(false, true)
         stopSpeakingEvent(false)
       }
     }
@@ -3349,7 +3585,7 @@ function App() {
     await loadSavedGames()
   }
 
-  const navItems = ['Accueil', 'Conversations', 'Organisation', 'Intelligence', 'Stratégie', 'Jeux', 'Mémoire', 'Voix', 'Enregistreur vocal', 'Récupération', 'Environnement', 'A.T.L.A.S. MUSIC', 'A.T.L.A.S. TRANSLATE', 'A.T.L.A.S. DESKTOP', 'Sentinel & Aegis', 'Cyber', 'World Scout', 'Centre de contrôle', 'Paramètres']
+  const navItems = ['Accueil', 'Conversations', 'Organisation', 'Intelligence', 'Stratégie', 'Jeux', 'Mémoire', 'Voix', 'Diagnostic matériel', 'Enregistreur vocal', 'Récupération', 'Environnement', 'A.T.L.A.S. MUSIC', 'A.T.L.A.S. TRANSLATE', 'A.T.L.A.S. DESKTOP', 'Sentinel & Aegis', 'Cyber', 'World Scout', 'Centre de contrôle', 'Paramètres']
   const voicePlaybackActive = voiceStatus === 'parole' || voiceStatus === 'synthèse'
   const visualState: AtlasVisualState =
     status?.emergency_stop ? 'emergency'
@@ -3688,19 +3924,21 @@ function App() {
               </aside>
             )}
             <div className="chat-column">
-              {messages.length === 0 ? (
-                <div className="welcome">
-                  <Suspense fallback={<div className="atlas-hologram fallback idle"><div className="fallback-rings"><i /><i /><i /></div></div>}>
-                    <AtlasHologram
-                      state={visualState}
-                      quality={environment?.recommendedGraphicsQuality ?? 'balanced'}
-                      onRendererStatus={reportWebglStatus}
-                      onQualityChange={reportRenderQuality}
-                    />
-                  </Suspense>
-                  <h1>A.T.L.A.S.</h1>
-                </div>
-              ) : (
+              <div className={`atlas-presence ${messages.length === 0 ? 'welcome' : 'compact'}`}>
+                <Suspense fallback={<div className="atlas-hologram fallback idle"><div className="fallback-neural"><i /><i /><i /><i /><i /></div></div>}>
+                  <AtlasHologram
+                    state={visualState}
+                    inputLevel={microphoneLevel}
+                    outputLevel={voiceOutputLevel}
+                    quality={environment?.recommendedGraphicsQuality ?? 'balanced'}
+                    onRendererStatus={reportWebglStatus}
+                    onQualityChange={reportRenderQuality}
+                  />
+                </Suspense>
+                {messages.length === 0 && <h1>A.T.L.A.S.</h1>}
+              </div>
+              {messages.length === 0 && <div className="welcome-spacer" aria-hidden="true" />}
+              {messages.length > 0 && (
                 <div className="messages" ref={messagesContainerRef} onScroll={handleMessagesScroll}>
                   {messages.map((message) => (
                     <article className={`message ${message.role}`} key={message.id}>
@@ -4215,7 +4453,7 @@ function App() {
                   <select value={voiceRouteMode} onChange={(event) => changeVoiceRouteMode(event.target.value as VoiceRouteMode)}>
                     <option value="browser">Compatibilité navigateur</option>
                     <option value="cloud">Cloud</option>
-                    <option value="local" disabled>Local — STT non disponible</option>
+                    <option value="local" disabled={!voiceServiceStatus?.stt.local.configured}>Local — Whisper.cpp</option>
                     <option value="hybrid" disabled>Hybride — STT local requis</option>
                   </select>
                 </label>
@@ -4224,11 +4462,14 @@ function App() {
                     <option value="browser">Moteur navigateur</option>
                     <option value="google">Google Cloud Speech-to-Text</option>
                     <option value="deepgram">Deepgram (transcription après capture)</option>
-                    <option value="local" disabled>STT local — non disponible</option>
+                    <option value="local" disabled={!voiceServiceStatus?.stt.local.configured}>STT local — Whisper.cpp</option>
                   </select>
                 </label>
                 <label><input type="checkbox" checked={remoteSttConsentProvider === sttProvider} disabled={sttProvider === 'local'} onChange={(event) => changeRemoteSttConsent(event.target.checked)} /> J’autorise l’envoi de l’audio au moteur STT sélectionné</label>
                 <p>Le moteur navigateur peut traiter l’audio à distance. La capture vocale de conversation reste bloquée sans autorisation; l’enregistreur est séparé.</p>
+                <p>Whisper local : {voiceProviderTests.local_stt?.status || voiceServiceStatus?.stt.local.state || 'non vérifié'}</p>
+                <button disabled={!voiceServiceStatus?.stt.local.configured} onClick={() => { void testVoiceProvider('local_stt') }}>TESTER WHISPER LOCAL</button>
+                {voiceProviderTests.local_stt && <p>{voiceProviderTests.local_stt.detail}</p>}
                 <p>Google Cloud : {voiceProviderTests.google?.status || voiceServiceStatus?.stt.google.state || 'non vérifié'}</p>
                 <button onClick={() => { void testVoiceProvider('google') }}>TESTER LA CONNEXION GOOGLE</button>
                 {voiceProviderTests.google && <p>{voiceProviderTests.google.detail}</p>}
@@ -4270,7 +4511,8 @@ function App() {
                 <h2>État vocal</h2>
                 <strong className={`voice-state ${voiceStatus === 'erreur' ? 'error' : voiceStatus === 'interrompu' ? 'interrupted' : ''}`}>{voiceStatus.toUpperCase()}</strong>
                 <p>{voiceError || 'Le microphone de conversation ne démarre qu’à votre demande. L’enregistreur est séparé et persiste uniquement après un consentement explicite.'}</p>
-                <p>Microphone: {microphoneMuted ? 'coupé' : 'autorisé, sans écoute automatique'} · Mode privé: {privateVoiceMode ? 'actif' : 'inactif'}</p>
+                <p>Microphone: {microphoneMuted ? 'coupé' : 'état contrôlé dans Diagnostic matériel; capture uniquement sur demande'} · Mode privé: {privateVoiceMode ? 'actif' : 'inactif'}</p>
+                <button type="button" onClick={() => setPage('Diagnostic matériel')}>OUVRIR LE DIAGNOSTIC MATÉRIEL</button>
                 {voiceServiceStatus?.wake_word && <p>Activation « A.T.L.A.S. » : {voiceServiceStatus.wake_word.state}. {voiceServiceStatus.wake_word.detail}</p>}
                 <section className="double-clap-panel">
                   <h3>Réveil local par double-clap</h3>
@@ -4361,7 +4603,7 @@ function App() {
               </article>
               <article>
                 <h2>Reconnaissance vocale</h2>
-                <p><strong>STT sélectionné:</strong> {sttProvider === 'google' ? 'Google Cloud Speech-to-Text' : sttProvider === 'deepgram' ? 'Deepgram (transcription après capture)' : sttProvider === 'local' ? 'STT local indisponible' : (window.SpeechRecognition || window.webkitSpeechRecognition) ? 'Service navigateur disponible' : 'SERVICE VOCAL NON CONFIGURÉ'}</p>
+                <p><strong>STT sélectionné:</strong> {sttProvider === 'google' ? 'Google Cloud Speech-to-Text' : sttProvider === 'deepgram' ? 'Deepgram (transcription après capture)' : sttProvider === 'local' ? voiceServiceStatus?.stt.local.configured ? 'Whisper.cpp local' : 'Whisper local indisponible' : (window.SpeechRecognition || window.webkitSpeechRecognition) ? 'Service navigateur disponible' : 'SERVICE VOCAL NON CONFIGURÉ'}</p>
                 <p><strong>Langue:</strong> {voiceLanguage === 'fr-FR' ? 'Français (fr-FR)' : 'Anglais britannique (en-GB)'}</p>
                 <label>Langue vocale
                   <select value={voiceLanguage} onChange={(event) => changeVoiceLanguage(event.target.value as 'fr-FR' | 'en-GB')}>
@@ -4390,6 +4632,13 @@ function App() {
               </article>
             </section>
           </div>
+        )}
+        {page === 'Diagnostic matériel' && (
+          <AudioHardwareDiagnostic
+            language={voiceLanguage}
+            sttState={voiceServiceStatus?.stt[sttProvider === 'google' || sttProvider === 'deepgram' ? sttProvider : 'local'].state || (sttProvider === 'browser' ? voiceServiceStatus?.stt.browser.state || 'browser_dependent' : 'indisponible')}
+            ttsState={voiceServiceStatus?.tts[ttsProvider === 'elevenlabs' || ttsProvider === 'google' || ttsProvider === 'cartesia' || ttsProvider === 'local' ? ttsProvider : 'browser'].state || 'non vérifié'}
+          />
         )}
 
         {page === 'Récupération' && (
@@ -4545,7 +4794,7 @@ function App() {
                 <label><input type="checkbox" checked={voiceMode} disabled={!voiceEnabled} onChange={(event) => changeAutoSpeak(event.target.checked)} /> Lire automatiquement les réponses</label>
                 <label><input type="checkbox" checked={continuousConversation} disabled={!voiceEnabled || microphoneMuted || privateVoiceMode} onChange={(event) => changeContinuousConversation(event.target.checked)} /> Conversation vocale continue (envoi après une pause, puis réécoute)</label>
                 <label><input type="checkbox" checked={transcriptRetention} onChange={(event) => changeTranscriptRetention(event.target.checked)} /> Conserver les transcriptions vocales dans la conversation</label>
-                <label><input type="checkbox" checked={autoVoiceFallback} disabled /> Basculement automatique vers un STT local (non disponible)</label>
+                <label><input type="checkbox" checked={autoVoiceFallback} disabled /> Basculement automatique entre moteurs désactivé</label>
                 <p>Le micro de conversation démarre après votre activation, envoie la phrase à la fin de la parole et peut se réactiver après la réponse. L’écoute s’arrête si vous quittez le chat ou masquez l’application. L’audio n’est pas conservé par le STT; l’enregistreur local est distinct et affiche un indicateur REC visible.</p>
               </article>
               <article>
@@ -4554,7 +4803,7 @@ function App() {
                   <select value={voiceRouteMode} onChange={(event) => changeVoiceRouteMode(event.target.value as VoiceRouteMode)}>
                     <option value="browser">Compatibilité navigateur</option>
                     <option value="cloud">Cloud</option>
-                    <option value="local" disabled>Local — STT non disponible</option>
+                    <option value="local" disabled={!voiceServiceStatus?.stt.local.configured}>Local — Whisper.cpp</option>
                     <option value="hybrid" disabled>Hybride — STT local requis</option>
                   </select>
                 </label>
@@ -4569,11 +4818,14 @@ function App() {
                     <option value="browser">Moteur navigateur</option>
                     <option value="google">Google Cloud Speech-to-Text</option>
                     <option value="deepgram">Deepgram (transcription après capture)</option>
-                    <option value="local" disabled>STT local — non disponible</option>
+                    <option value="local" disabled={!voiceServiceStatus?.stt.local.configured}>STT local — Whisper.cpp</option>
                   </select>
                 </label>
                 <label><input type="checkbox" checked={remoteSttConsentProvider === sttProvider} disabled={sttProvider === 'local'} onChange={(event) => changeRemoteSttConsent(event.target.checked)} /> J’autorise l’envoi de l’audio au moteur STT sélectionné</label>
                 <p>Le moteur navigateur peut traiter l’audio à distance. La capture vocale de conversation reste bloquée sans autorisation; l’enregistreur est séparé.</p>
+                <p>Whisper local : {voiceProviderTests.local_stt?.status || voiceServiceStatus?.stt.local.state || 'non vérifié'}</p>
+                <button disabled={!voiceServiceStatus?.stt.local.configured} onClick={() => { void testVoiceProvider('local_stt') }}>TESTER WHISPER LOCAL</button>
+                {voiceProviderTests.local_stt && <p>{voiceProviderTests.local_stt.detail}</p>}
                 <label>Synthèse TTS
                   <select value={ttsProvider} onChange={(event) => changeTtsProvider(event.target.value as 'browser' | 'elevenlabs' | 'google' | 'cartesia' | 'local')}>
                     <option value="browser">Voix navigateur</option>
